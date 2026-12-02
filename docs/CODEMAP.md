@@ -27,6 +27,9 @@ CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on 
   "Continue in Local-Only Mode" there starts an empty anonymous diary. If that would delete
   unsynced account records (`countDeviceOnlyRecords`), `DeviceDataLossConfirm`
   (`src/components/auth/device-data-loss-confirm.tsx`) explains it first and lets the user cancel.
+  The same check guards every other owner switch: signing in or registering as another account
+  (`AccountAuthCard` signs out again until confirmed), a boot with another account's session (the
+  gate keeps the data and stays locked) and signing out (`AccountCard`).
 - **Anonymous diary:** the owner marker lives in `src/lib/auth/local-owner-marker.ts` (imported by
   `cloud-sync.ts` without a cycle). An anonymous diary is never synced and never attached to an
   account: `cloud-sync.ts` refuses to push or sync it, and `leaveLocalOnlyMode`
