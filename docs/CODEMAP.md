@@ -1,0 +1,52 @@
+# Code map
+
+Short orientation for contributors. The README has the user-facing details.
+
+## Commands (package.json)
+
+| Script | What it does |
+| --- | --- |
+| `npm run dev` / `build` / `start` | Next.js app (build bundles the catalog worker first and verifies it after) |
+| `npm test` | Vitest (jsdom, fake-indexeddb) |
+| `npm run lint` | ESLint |
+| `npm run db:migrate-multi-user` | Backed-up, idempotent migration of the server DB to per-user tables |
+| `npm run food-db:*` | Build / pull / audit the bundled food catalog |
+
+CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on every PR.
+
+## Data
+
+- **Browser:** `src/lib/db/opencalory-db.ts` (Dexie / IndexedDB) is the source of truth for the UI.
+  `src/lib/db/cloud-sync.ts` mirrors writes to the server through a Dexie middleware and pulls on boot.
+- **Server:** `src/lib/db/server-db.ts` (libSQL: local SQLite file or Turso). Every data table has a
+  `user_id` column; `LEGACY_OWNER_ID` (`''`) owns data while no account exists.
+- **Local owner:** `src/lib/auth/data-owner.ts` remembers which account the IndexedDB copy belongs to
+  and wipes it (without syncing the wipe) when another account signs in or on sign-out.
+
+## Auth
+
+- `src/lib/auth/accounts.ts` — users (bcrypt), sessions, personal API tokens, admin block/delete.
+- `src/lib/auth/session.ts` — `resolveRequestOwner()`: whose data a request may touch. With accounts:
+  the session user; without: the legacy `SYNC_ACCESS_KEY` gate (`sync-auth.ts`).
+- `src/lib/auth/rate-limit.ts` — in-memory login/registration limits and the client address
+  (`TRUSTED_PROXY_IP_HEADER`).
+
+## API routes (`src/app/api`)
+
+| Route | Purpose |
+| --- | --- |
+| `auth/register`, `auth/login`, `auth/logout` | Accounts |
+| `auth/sync-session` | Session status for the boot gate; legacy passphrase unlock |
+| `account/tokens` | Personal Apple Health / MCP API tokens |
+| `admin/users` | Admin: list, block, delete users |
+| `db/sync` | Pull / push / mutate the signed-in owner's tables |
+| `weight/latest`, `weight/import` | Apple Health shortcut (Bearer token) |
+| `ai/*` | AI proxies (any authenticated request) |
+
+## Client auth UI
+
+- `src/components/shell/app-boot-gate.tsx` + `boot-splash-overlay.tsx` — checks the session before
+  revealing the app.
+- `src/components/auth/sync-unlock-modal.tsx` — passphrase form, or `AccountAuthCard` once accounts exist.
+- `src/components/auth/account-auth-card.tsx` — sign in / register.
+- `src/components/settings/account-card.tsx` — account status, sign-out, API tokens, admin users.
