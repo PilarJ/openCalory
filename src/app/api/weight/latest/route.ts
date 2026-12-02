@@ -5,8 +5,8 @@ import {
   DEFAULT_SHORTCUT_TIMEZONE,
   getTodayDateInTimezone,
   isValidIsoDate,
-  requireShortcutAuth,
 } from '@/lib/auth/shortcut-auth';
+import { resolveTokenOwner } from '@/lib/auth/session';
 import {
   getLatestWeightLog,
   recordShortcutSyncTimestamp,
@@ -34,8 +34,8 @@ async function handleGet(request: Request) {
   const localOnlyError = requireNotServerLocalOnly();
   if (localOnlyError) return localOnlyError;
 
-  const auth = requireShortcutAuth(request);
-  if ('response' in auth) {
+  const auth = await resolveTokenOwner(request, 'shortcut');
+  if (!auth.ok) {
     return auth.response;
   }
 
@@ -69,8 +69,9 @@ async function handleGet(request: Request) {
   }
 
   try {
-    await recordShortcutSyncTimestamp();
+    await recordShortcutSyncTimestamp(auth.ownerId);
     const latest = await getLatestWeightLog(
+      auth.ownerId,
       targetDate,
       includeImported ? undefined : { excludeSources: ['apple_health'] }
     );

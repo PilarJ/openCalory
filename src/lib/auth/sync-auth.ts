@@ -80,7 +80,7 @@ export function verifySyncSessionToken(token: string): boolean {
   return crypto.timingSafeEqual(sigBuf, expectedBuf);
 }
 
-function extractCookieValue(cookieHeader: string | null, name: string): string | null {
+export function extractCookieValue(cookieHeader: string | null, name: string): string | null {
   if (!cookieHeader) return null;
   const pairs = cookieHeader.split(';');
   for (const pair of pairs) {
@@ -99,7 +99,7 @@ function extractCookieValue(cookieHeader: string | null, name: string): string |
   return null;
 }
 
-function extractBearerToken(authHeader: string | null): string | null {
+export function extractBearerToken(authHeader: string | null): string | null {
   if (!authHeader) return null;
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   return match ? match[1].trim() : null;

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   applyTableMutation,
+  LEGACY_OWNER_ID,
   resetServerDbForTests,
 } from '@/lib/db/server-db';
 import { GET } from '../latest/route';
@@ -19,7 +20,7 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
 
   beforeEach(async () => {
     resetServerDbForTests();
-    await applyTableMutation({ table: 'weightLogs', op: 'clear' });
+    await applyTableMutation(LEGACY_OWNER_ID, { table: 'weightLogs', op: 'clear' });
   });
 
   afterEach(() => {
@@ -101,7 +102,7 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
     expect(typeof statusAfterConnectedBody.lastSyncedAt).toBe('string');
 
     // Backfilled past entries should NOT be returned when querying today (2026-11-21)
-    await applyTableMutation({
+    await applyTableMutation(LEGACY_OWNER_ID, {
       table: 'weightLogs',
       op: 'put',
       values: [
@@ -136,7 +137,7 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
     expect(await backfilledOnlyRes.json()).toEqual(EMPTY_PAYLOAD);
 
     // Multiple entries for today -> returns most recent by recorded_at DESC, created_at DESC
-    await applyTableMutation({
+    await applyTableMutation(LEGACY_OWNER_ID, {
       table: 'weightLogs',
       op: 'put',
       values: [
@@ -194,7 +195,7 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-20T16:30:00.000Z'));
 
-    await applyTableMutation({
+    await applyTableMutation(LEGACY_OWNER_ID, {
       table: 'weightLogs',
       op: 'put',
       values: [
@@ -235,7 +236,7 @@ describe('GET /api/weight/latest and GET /api/weight/status', () => {
     expect(await manilaEmptyRes.json()).toEqual(EMPTY_PAYLOAD);
 
     // Now log a 2026-11-21 entry and verify ?tz=Asia/Manila returns it
-    await applyTableMutation({
+    await applyTableMutation(LEGACY_OWNER_ID, {
       table: 'weightLogs',
       op: 'put',
       values: [

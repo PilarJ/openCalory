@@ -5,8 +5,8 @@ import {
   DEFAULT_SHORTCUT_TIMEZONE,
   getTodayDateInTimezone,
   isValidIsoDate,
-  requireShortcutAuth,
 } from '@/lib/auth/shortcut-auth';
+import { resolveTokenOwner } from '@/lib/auth/session';
 import {
   applyTableMutation,
   getWeightLogById,
@@ -50,8 +50,8 @@ async function handlePost(request: Request) {
   const localOnlyError = requireNotServerLocalOnly();
   if (localOnlyError) return localOnlyError;
 
-  const auth = requireShortcutAuth(request);
-  if ('response' in auth) {
+  const auth = await resolveTokenOwner(request, 'shortcut');
+  if (!auth.ok) {
     return auth.response;
   }
 
@@ -176,7 +176,7 @@ async function handlePost(request: Request) {
   const nowMs = now.getTime();
 
   try {
-    const existing = await getWeightLogById(id);
+    const existing = await getWeightLogById(auth.ownerId, id);
     const entry: WeightLogEntry = {
       id,
       date: targetDate,
@@ -188,12 +188,12 @@ async function handlePost(request: Request) {
       updatedAt: nowMs,
     };
 
-    await applyTableMutation({
+    await applyTableMutation(auth.ownerId, {
       table: 'weightLogs',
       op: 'put',
       values: [entry],
     });
-    await recordShortcutSyncTimestamp(now.toISOString());
+    await recordShortcutSyncTimestamp(auth.ownerId, now.toISOString());
 
     return NextResponse.json(
       {

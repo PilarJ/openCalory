@@ -25,6 +25,13 @@ export type ServerDbMode = 'turso-cloud' | 'local-sqlite' | 'vercel-ephemeral';
 
 export const TOMBSTONE_RETENTION_MS = 90 * 86_400_000;
 
+/**
+ * Owner id used for data written while no user accounts exist (single-user
+ * installs). When the first account registers, rows owned by this id are
+ * reassigned to that account (see claimLegacyData).
+ */
+export const LEGACY_OWNER_ID = '';
+
 export interface ServerDbStatus {
   configured: boolean;
   mode: ServerDbMode;
@@ -37,6 +44,12 @@ export interface ShortcutSyncStatus {
 }
 
 const SHORTCUT_SYNC_METADATA_KEY = 'shortcut_last_sync_at';
+
+function shortcutSyncMetadataKey(ownerId: string): string {
+  return ownerId === LEGACY_OWNER_ID
+    ? SHORTCUT_SYNC_METADATA_KEY
+    : `${SHORTCUT_SYNC_METADATA_KEY}:${ownerId}`;
+}
 
 export interface CentralTablesPayload {
   foodLogs: FoodLogEntry[];
@@ -186,83 +199,271 @@ export function getServerDbStatus(): ServerDbStatus {
   return resolveConnectionConfig().status;
 }
 
-export async function ensureServerSchema(): Promise<void> {
+const DATA_TABLE_DDL: Record<string, string> = {
+  food_logs: `
+    CREATE TABLE IF NOT EXISTS food_logs (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      date TEXT NOT NULL,
+      meal_slot TEXT NOT NULL,
+      food_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_food_logs_user_date ON food_logs(user_id, date);`,
+  foods_cache: `
+    CREATE TABLE IF NOT EXISTS foods_cache (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      barcode TEXT,
+      source TEXT NOT NULL,
+      name TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_foods_cache_user_barcode ON foods_cache(user_id, barcode);`,
+  custom_recipes: `
+    CREATE TABLE IF NOT EXISTS custom_recipes (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );`,
+  user_goals: `
+    CREATE TABLE IF NOT EXISTS user_goals (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );`,
+  weight_logs: `
+    CREATE TABLE IF NOT EXISTS weight_logs (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      date TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_weight_logs_user_date_recorded ON weight_logs(user_id, date DESC, recorded_at DESC, created_at DESC);`,
+  pinned_foods: `
+    CREATE TABLE IF NOT EXISTS pinned_foods (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      ref_id TEXT NOT NULL,
+      pinned_at INTEGER NOT NULL,
+      data TEXT NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );`,
+  tombstones: `
+    CREATE TABLE IF NOT EXISTS tombstones (
+      user_id TEXT NOT NULL DEFAULT '',
+      id TEXT NOT NULL,
+      table_name TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      deleted_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_tombstones_user_table_record ON tombstones(user_id, table_name, record_id);
+    CREATE INDEX IF NOT EXISTS idx_tombstones_deleted_at ON tombstones(deleted_at);`,
+};
+
+/** Indexes of the pre-multi-user schema; dropped from the backup copies. */
+const LEGACY_INDEXES = [
+  'idx_food_logs_date',
+  'idx_foods_cache_barcode',
+  'idx_weight_logs_date_recorded',
+  'idx_tombstones_table_record',
+  'idx_tombstones_deleted_at',
+];
+
+export const PRE_MULTI_USER_BACKUP_SUFFIX = '_pre_multiuser_backup';
+
+async function tableColumns(client: Client, table: string): Promise<string[]> {
+  const res = await client.execute(`PRAGMA table_info(${table})`);
+  return (res.rows as Array<Record<string, unknown>>)
+    .map((row) => row.name)
+    .filter((name): name is string => typeof name === 'string');
+}
+
+/**
+ * Tables created before multi-user support have `id TEXT PRIMARY KEY` and no
+ * `user_id`. SQLite cannot change a primary key in place, so each such table is
+ * renamed to `<table>_pre_multiuser_backup` (kept as an in-database backup) and
+ * its rows are copied into the new schema owned by LEGACY_OWNER_ID.
+ * Idempotent: tables that already have `user_id` are left alone.
+ */
+async function migrateLegacyDataTables(client: Client): Promise<string[]> {
+  const migrated: string[] = [];
+  for (const [table, ddl] of Object.entries(DATA_TABLE_DDL)) {
+    const columns = await tableColumns(client, table);
+    if (columns.length === 0 || columns.includes('user_id')) continue;
+
+    const backup = `${table}${PRE_MULTI_USER_BACKUP_SUFFIX}`;
+    const columnList = columns.join(', ');
+    await client.batch(
+      [
+        `DROP TABLE IF EXISTS ${backup}`,
+        `ALTER TABLE ${table} RENAME TO ${backup}`,
+        ...LEGACY_INDEXES.map((idx) => `DROP INDEX IF EXISTS ${idx}`),
+        ...ddl
+          .split(';')
+          .map((stmt) => stmt.trim())
+          .filter(Boolean),
+        `INSERT INTO ${table} (user_id, ${columnList}) SELECT '', ${columnList} FROM ${backup}`,
+      ],
+      'write'
+    );
+    migrated.push(table);
+  }
+  return migrated;
+}
+
+async function backupLocalDatabaseFile(client: Client): Promise<string | null> {
+  const url = resolveConnectionConfig().url;
+  if (!url.startsWith('file:')) return null;
+  const path = `${url.slice('file:'.length)}.pre-multiuser-${Date.now()}.bak`;
+  await client.execute({ sql: 'VACUUM INTO ?', args: [path] });
+  return path;
+}
+
+async function needsLegacyMigration(client: Client): Promise<boolean> {
+  for (const table of Object.keys(DATA_TABLE_DDL)) {
+    const columns = await tableColumns(client, table);
+    if (columns.length > 0 && !columns.includes('user_id')) return true;
+  }
+  return false;
+}
+
+export interface SchemaMigrationResult {
+  migratedTables: string[];
+  backupFile: string | null;
+}
+
+async function createSchema(): Promise<SchemaMigrationResult> {
   const client = getLibsqlClient();
+  let result: SchemaMigrationResult = { migratedTables: [], backupFile: null };
+  if (await needsLegacyMigration(client)) {
+    const backupFile = await backupLocalDatabaseFile(client);
+    const migratedTables = await migrateLegacyDataTables(client);
+    result = { migratedTables, backupFile };
+  }
+  await client.executeMultiple(`
+    ${Object.values(DATA_TABLE_DDL).join('\n')}
+
+    CREATE TABLE IF NOT EXISTS server_metadata (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user',
+      blocked INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+    CREATE TABLE IF NOT EXISTS api_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      scope TEXT NOT NULL,
+      label TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      last_used_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+  `);
+  return result;
+}
+
+let lastMigrationResult: SchemaMigrationResult | null = null;
+
+export async function ensureServerSchema(): Promise<void> {
+  getLibsqlClient();
   if (!schemaReadyPromise) {
-    schemaReadyPromise = client
-      .executeMultiple(`
-        CREATE TABLE IF NOT EXISTS food_logs (
-          id TEXT PRIMARY KEY,
-          date TEXT NOT NULL,
-          meal_slot TEXT NOT NULL,
-          food_id TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          data TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_food_logs_date ON food_logs(date);
-
-        CREATE TABLE IF NOT EXISTS foods_cache (
-          id TEXT PRIMARY KEY,
-          barcode TEXT,
-          source TEXT NOT NULL,
-          name TEXT NOT NULL,
-          updated_at INTEGER NOT NULL,
-          data TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_foods_cache_barcode ON foods_cache(barcode);
-
-        CREATE TABLE IF NOT EXISTS custom_recipes (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          data TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS user_goals (
-          id TEXT PRIMARY KEY,
-          updated_at INTEGER NOT NULL,
-          data TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS weight_logs (
-          id TEXT PRIMARY KEY,
-          date TEXT NOT NULL,
-          recorded_at TEXT NOT NULL,
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL,
-          data TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_weight_logs_date_recorded ON weight_logs(date DESC, recorded_at DESC, created_at DESC);
-
-        CREATE TABLE IF NOT EXISTS pinned_foods (
-          id TEXT PRIMARY KEY,
-          kind TEXT NOT NULL,
-          ref_id TEXT NOT NULL,
-          pinned_at INTEGER NOT NULL,
-          data TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS tombstones (
-          id TEXT PRIMARY KEY,
-          table_name TEXT NOT NULL,
-          record_id TEXT NOT NULL,
-          deleted_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_tombstones_table_record ON tombstones(table_name, record_id);
-        CREATE INDEX IF NOT EXISTS idx_tombstones_deleted_at ON tombstones(deleted_at);
-
-        CREATE TABLE IF NOT EXISTS server_metadata (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL,
-          updated_at INTEGER NOT NULL
-        );
-      `)
+    schemaReadyPromise = createSchema()
+      .then((result) => {
+        lastMigrationResult = result;
+        if (result.migratedTables.length > 0) {
+          console.info(
+            `[server-db] migrated ${result.migratedTables.length} tables to multi-user schema` +
+              (result.backupFile ? `; backup written to ${result.backupFile}` : '')
+          );
+        }
+      })
       .catch((err) => {
         schemaReadyPromise = null;
         throw err;
       });
   }
   await schemaReadyPromise;
+}
+
+/** Result of the schema migration performed by the last ensureServerSchema run. */
+export function getLastSchemaMigrationResult(): SchemaMigrationResult | null {
+  return lastMigrationResult;
+}
+
+/**
+ * Reassigns data written in single-user mode to `ownerId`. Called when the
+ * first account registers and by the migration script. Idempotent; rows whose
+ * id already exists for the owner are left under the legacy owner (not lost).
+ */
+export async function claimLegacyData(ownerId: string): Promise<void> {
+  await ensureServerSchema();
+  const client = getLibsqlClient();
+  await client.batch(
+    [
+      ...Object.keys(DATA_TABLE_DDL).map((table) => ({
+        sql: `UPDATE OR IGNORE ${table} SET user_id = ? WHERE user_id = ''`,
+        args: [ownerId],
+      })),
+      {
+        sql: `UPDATE OR IGNORE server_metadata SET key = ? WHERE key = ?`,
+        args: [shortcutSyncMetadataKey(ownerId), SHORTCUT_SYNC_METADATA_KEY],
+      },
+    ],
+    'write'
+  );
+}
+
+/** Deletes every row owned by `ownerId` (used when an admin deletes a user). */
+export async function deleteOwnerData(ownerId: string): Promise<void> {
+  await ensureServerSchema();
+  const client = getLibsqlClient();
+  await client.batch(
+    [
+      ...Object.keys(DATA_TABLE_DDL).map((table) => ({
+        sql: `DELETE FROM ${table} WHERE user_id = ?`,
+        args: [ownerId],
+      })),
+      {
+        sql: 'DELETE FROM server_metadata WHERE key = ?',
+        args: [shortcutSyncMetadataKey(ownerId)],
+      },
+    ],
+    'write'
+  );
 }
 
 function getRecordTimestamp(item: {
@@ -274,6 +475,7 @@ function getRecordTimestamp(item: {
 }
 
 function buildPreparedPut(
+  ownerId: string,
   table: CentralTableName,
   rawItem: unknown
 ): { id: string; stmt: InStatement } {
@@ -283,9 +485,10 @@ function buildPreparedPut(
       return {
         id: item.id,
         stmt: {
-          sql: `INSERT OR REPLACE INTO food_logs (id, date, meal_slot, food_id, created_at, data)
-                VALUES (?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT OR REPLACE INTO food_logs (user_id, id, date, meal_slot, food_id, created_at, data)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`,
           args: [
+            ownerId,
             item.id,
             item.date,
             item.mealSlot ?? 'log',
@@ -301,9 +504,10 @@ function buildPreparedPut(
       return {
         id: item.id,
         stmt: {
-          sql: `INSERT OR REPLACE INTO foods_cache (id, barcode, source, name, updated_at, data)
-                VALUES (?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT OR REPLACE INTO foods_cache (user_id, id, barcode, source, name, updated_at, data)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`,
           args: [
+            ownerId,
             item.id,
             item.barcode ?? null,
             item.source,
@@ -319,9 +523,10 @@ function buildPreparedPut(
       return {
         id: item.id,
         stmt: {
-          sql: `INSERT OR REPLACE INTO custom_recipes (id, name, created_at, data)
-                VALUES (?, ?, ?, ?)`,
-          args: [item.id, item.name, item.createdAt, JSON.stringify(item)],
+          sql: `INSERT OR REPLACE INTO custom_recipes (user_id, id, name, created_at, data)
+                VALUES (?, ?, ?, ?, ?)`,
+          args: [
+            ownerId,item.id, item.name, item.createdAt, JSON.stringify(item)],
         },
       };
     }
@@ -330,9 +535,10 @@ function buildPreparedPut(
       return {
         id: item.id,
         stmt: {
-          sql: `INSERT OR REPLACE INTO user_goals (id, updated_at, data)
-                VALUES (?, ?, ?)`,
-          args: [item.id, item.updatedAt, JSON.stringify(item)],
+          sql: `INSERT OR REPLACE INTO user_goals (user_id, id, updated_at, data)
+                VALUES (?, ?, ?, ?)`,
+          args: [
+            ownerId,item.id, item.updatedAt, JSON.stringify(item)],
         },
       };
     }
@@ -341,9 +547,10 @@ function buildPreparedPut(
       return {
         id: item.id,
         stmt: {
-          sql: `INSERT OR REPLACE INTO weight_logs (id, date, recorded_at, created_at, updated_at, data)
-                VALUES (?, ?, ?, ?, ?, ?)`,
+          sql: `INSERT OR REPLACE INTO weight_logs (user_id, id, date, recorded_at, created_at, updated_at, data)
+                VALUES (?, ?, ?, ?, ?, ?, ?)`,
           args: [
+            ownerId,
             item.id,
             item.date,
             item.recordedAt,
@@ -359,23 +566,33 @@ function buildPreparedPut(
       return {
         id: item.id,
         stmt: {
-          sql: `INSERT OR REPLACE INTO pinned_foods (id, kind, ref_id, pinned_at, data)
-                VALUES (?, ?, ?, ?, ?)`,
-          args: [item.id, item.kind, item.refId, item.pinnedAt, JSON.stringify(item)],
+          sql: `INSERT OR REPLACE INTO pinned_foods (user_id, id, kind, ref_id, pinned_at, data)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+          args: [
+            ownerId,item.id, item.kind, item.refId, item.pinnedAt, JSON.stringify(item)],
         },
       };
     }
   }
 }
 
-function buildTombstoneUpsertStatement(tombstone: SyncTombstone): InStatement {
+function buildTombstoneUpsertStatement(
+  ownerId: string,
+  tombstone: SyncTombstone
+): InStatement {
   const normalizedId = `${tombstone.tableName}:${tombstone.recordId}`;
   return {
-    sql: `INSERT INTO tombstones (id, table_name, record_id, deleted_at)
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
+    sql: `INSERT INTO tombstones (user_id, id, table_name, record_id, deleted_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(user_id, id) DO UPDATE SET
             deleted_at = MAX(tombstones.deleted_at, excluded.deleted_at)`,
-    args: [normalizedId, tombstone.tableName, tombstone.recordId, tombstone.deletedAt],
+    args: [
+      ownerId,
+      normalizedId,
+      tombstone.tableName,
+      tombstone.recordId,
+      tombstone.deletedAt,
+    ],
   };
 }
 
@@ -393,7 +610,9 @@ function parseJsonRows<T>(
   return results;
 }
 
-export async function getAllCentralTables(): Promise<AllCentralTablesResult> {
+export async function getAllCentralTables(
+  ownerId: string
+): Promise<AllCentralTablesResult> {
   await ensureServerSchema();
   const client = getLibsqlClient();
   const cutoff = Date.now() - TOMBSTONE_RETENTION_MS;
@@ -407,17 +626,33 @@ export async function getAllCentralTables(): Promise<AllCentralTablesResult> {
     pinnedFoodsRes,
     tombstonesRes,
   ] = await Promise.all([
-    client.execute('SELECT data FROM food_logs ORDER BY created_at ASC'),
-    client.execute('SELECT data FROM foods_cache ORDER BY updated_at DESC'),
-    client.execute('SELECT data FROM custom_recipes ORDER BY created_at ASC'),
-    client.execute('SELECT data FROM user_goals ORDER BY updated_at DESC'),
-    client.execute(
-      'SELECT data FROM weight_logs ORDER BY date DESC, recorded_at DESC, created_at DESC'
-    ),
-    client.execute('SELECT data FROM pinned_foods ORDER BY pinned_at DESC'),
     client.execute({
-      sql: 'SELECT id, table_name, record_id, deleted_at FROM tombstones WHERE deleted_at >= ? ORDER BY deleted_at DESC',
-      args: [cutoff],
+      sql: 'SELECT data FROM food_logs WHERE user_id = ? ORDER BY created_at ASC',
+      args: [ownerId],
+    }),
+    client.execute({
+      sql: 'SELECT data FROM foods_cache WHERE user_id = ? ORDER BY updated_at DESC',
+      args: [ownerId],
+    }),
+    client.execute({
+      sql: 'SELECT data FROM custom_recipes WHERE user_id = ? ORDER BY created_at ASC',
+      args: [ownerId],
+    }),
+    client.execute({
+      sql: 'SELECT data FROM user_goals WHERE user_id = ? ORDER BY updated_at DESC',
+      args: [ownerId],
+    }),
+    client.execute({
+      sql: 'SELECT data FROM weight_logs WHERE user_id = ? ORDER BY date DESC, recorded_at DESC, created_at DESC',
+      args: [ownerId],
+    }),
+    client.execute({
+      sql: 'SELECT data FROM pinned_foods WHERE user_id = ? ORDER BY pinned_at DESC',
+      args: [ownerId],
+    }),
+    client.execute({
+      sql: 'SELECT id, table_name, record_id, deleted_at FROM tombstones WHERE user_id = ? AND deleted_at >= ? ORDER BY deleted_at DESC',
+      args: [ownerId, cutoff],
     }),
   ]);
 
@@ -487,13 +722,14 @@ export async function getAllCentralTables(): Promise<AllCentralTablesResult> {
 }
 
 export async function getWeightLogById(
+  ownerId: string,
   id: string
 ): Promise<WeightLogEntry | null> {
   await ensureServerSchema();
   const client = getLibsqlClient();
   const res = await client.execute({
-    sql: 'SELECT data FROM weight_logs WHERE id = ? LIMIT 1',
-    args: [id],
+    sql: 'SELECT data FROM weight_logs WHERE user_id = ? AND id = ? LIMIT 1',
+    args: [ownerId, id],
   });
   const row = res.rows[0] as Record<string, unknown> | undefined;
   if (!row || typeof row.data !== 'string') {
@@ -503,6 +739,7 @@ export async function getWeightLogById(
 }
 
 export async function getLatestWeightLog(
+  ownerId: string,
   date?: string,
   options?: { excludeSources?: Array<WeightLogEntry['source']> }
 ): Promise<WeightLogEntry | null> {
@@ -514,8 +751,8 @@ export async function getLatestWeightLog(
       : [];
   const excludeSet = excludeList.length > 0 ? new Set(excludeList) : null;
 
-  const whereClauses: string[] = [];
-  const args: Array<string> = [];
+  const whereClauses: string[] = ['user_id = ?'];
+  const args: Array<string> = [ownerId];
   if (date) {
     whereClauses.push('date = ?');
     args.push(date);
@@ -528,7 +765,7 @@ export async function getLatestWeightLog(
     args.push(...excludeList);
   }
 
-  const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
+  const whereSql = ` WHERE ${whereClauses.join(' AND ')}`;
   const orderSql = date
     ? 'ORDER BY recorded_at DESC, created_at DESC'
     : 'ORDER BY date DESC, recorded_at DESC, created_at DESC';
@@ -549,6 +786,7 @@ export async function getLatestWeightLog(
 }
 
 export async function recordShortcutSyncTimestamp(
+  ownerId: string,
   isoTimestamp: string = new Date().toISOString()
 ): Promise<void> {
   await ensureServerSchema();
@@ -559,16 +797,18 @@ export async function recordShortcutSyncTimestamp(
           ON CONFLICT(key) DO UPDATE SET
             value = excluded.value,
             updated_at = excluded.updated_at`,
-    args: [SHORTCUT_SYNC_METADATA_KEY, isoTimestamp, Date.now()],
+    args: [shortcutSyncMetadataKey(ownerId), isoTimestamp, Date.now()],
   });
 }
 
-export async function getShortcutSyncStatus(): Promise<ShortcutSyncStatus> {
+export async function getShortcutSyncStatus(
+  ownerId: string
+): Promise<ShortcutSyncStatus> {
   await ensureServerSchema();
   const client = getLibsqlClient();
   const res = await client.execute({
     sql: 'SELECT value FROM server_metadata WHERE key = ? LIMIT 1',
-    args: [SHORTCUT_SYNC_METADATA_KEY],
+    args: [shortcutSyncMetadataKey(ownerId)],
   });
   const row = res.rows[0] as Record<string, unknown> | undefined;
   const lastSyncedAt =
@@ -582,6 +822,7 @@ export async function getShortcutSyncStatus(): Promise<ShortcutSyncStatus> {
 }
 
 export async function applyTableMutation(
+  ownerId: string,
   input: TableMutationInput
 ): Promise<void> {
   await ensureServerSchema();
@@ -595,10 +836,10 @@ export async function applyTableMutation(
   if (input.op === 'clear') {
     await client.batch(
       [
-        `DELETE FROM ${sqlTable}`,
+        { sql: `DELETE FROM ${sqlTable} WHERE user_id = ?`, args: [ownerId] },
         {
-          sql: 'DELETE FROM tombstones WHERE table_name = ?',
-          args: [input.table],
+          sql: 'DELETE FROM tombstones WHERE user_id = ? AND table_name = ?',
+          args: [ownerId, input.table],
         },
       ],
       'write'
@@ -620,11 +861,11 @@ export async function applyTableMutation(
     const stmts: InStatement[] = [];
     for (const key of keys) {
       stmts.push({
-        sql: `DELETE FROM ${sqlTable} WHERE id = ?`,
-        args: [key],
+        sql: `DELETE FROM ${sqlTable} WHERE user_id = ? AND id = ?`,
+        args: [ownerId, key],
       });
       stmts.push(
-        buildTombstoneUpsertStatement({
+        buildTombstoneUpsertStatement(ownerId, {
           id: `${input.table}:${key}`,
           tableName: input.table,
           recordId: key,
@@ -643,9 +884,10 @@ export async function applyTableMutation(
     const stmts: InStatement[] = [];
 
     if (input.table === 'userGoals') {
-      const existingRes = await client.execute(
-        'SELECT id, updated_at FROM user_goals'
-      );
+      const existingRes = await client.execute({
+        sql: 'SELECT id, updated_at FROM user_goals WHERE user_id = ?',
+        args: [ownerId],
+      });
       const existingMap = new Map<string, number>();
       for (const row of existingRes.rows as Array<Record<string, unknown>>) {
         if (typeof row.id === 'string') {
@@ -663,20 +905,20 @@ export async function applyTableMutation(
         ) {
           continue;
         }
-        const prepared = buildPreparedPut('userGoals', parsedGoal);
+        const prepared = buildPreparedPut(ownerId, 'userGoals', parsedGoal);
         stmts.push(prepared.stmt);
         stmts.push({
-          sql: 'DELETE FROM tombstones WHERE id = ?',
-          args: [`userGoals:${prepared.id}`],
+          sql: 'DELETE FROM tombstones WHERE user_id = ? AND id = ?',
+          args: [ownerId, `userGoals:${prepared.id}`],
         });
       }
     } else {
       for (const rawItem of values) {
-        const prepared = buildPreparedPut(input.table, rawItem);
+        const prepared = buildPreparedPut(ownerId, input.table, rawItem);
         stmts.push(prepared.stmt);
         stmts.push({
-          sql: 'DELETE FROM tombstones WHERE id = ?',
-          args: [`${input.table}:${prepared.id}`],
+          sql: 'DELETE FROM tombstones WHERE user_id = ? AND id = ?',
+          args: [ownerId, `${input.table}:${prepared.id}`],
         });
       }
     }
@@ -691,6 +933,7 @@ export async function applyTableMutation(
 }
 
 export async function syncCentralTables(
+  ownerId: string,
   incomingTables: unknown,
   mode: 'merge' | 'replace'
 ): Promise<AllCentralTablesResult> {
@@ -702,19 +945,16 @@ export async function syncCentralTables(
   const stmts: InStatement[] = [];
 
   if (mode === 'replace') {
-    stmts.push(
-      'DELETE FROM food_logs',
-      'DELETE FROM foods_cache',
-      'DELETE FROM custom_recipes',
-      'DELETE FROM user_goals',
-      'DELETE FROM weight_logs',
-      'DELETE FROM pinned_foods',
-      'DELETE FROM tombstones'
-    );
+    for (const sqlTable of Object.keys(DATA_TABLE_DDL)) {
+      stmts.push({
+        sql: `DELETE FROM ${sqlTable} WHERE user_id = ?`,
+        args: [ownerId],
+      });
+    }
 
     for (const tableName of DATA_TABLE_NAMES) {
       for (const item of tables[tableName]) {
-        stmts.push(buildPreparedPut(tableName, item).stmt);
+        stmts.push(buildPreparedPut(ownerId, tableName, item).stmt);
       }
     }
 
@@ -728,10 +968,10 @@ export async function syncCentralTables(
       }
     }
     for (const tomb of activeTombstones.values()) {
-      stmts.push(buildTombstoneUpsertStatement(tomb));
+      stmts.push(buildTombstoneUpsertStatement(ownerId, tomb));
     }
   } else {
-    const existing = await getAllCentralTables();
+    const existing = await getAllCentralTables(ownerId);
     const mergedTombstones = new Map<string, SyncTombstone>();
 
     for (const tomb of existing.tables.tombstones) {
@@ -769,8 +1009,8 @@ export async function syncCentralTables(
 
         if (tomb && rowTs < tomb.deletedAt) {
           stmts.push({
-            sql: `DELETE FROM ${sqlTable} WHERE id = ?`,
-            args: [existingRow.id],
+            sql: `DELETE FROM ${sqlTable} WHERE user_id = ? AND id = ?`,
+            args: [ownerId, existingRow.id],
           });
           continue;
         }
@@ -821,13 +1061,16 @@ export async function syncCentralTables(
           survivingUpdatedAt[tableName].set(incomingRow.id, incomingTs);
         }
 
-        stmts.push(buildPreparedPut(tableName, incomingRow).stmt);
+        stmts.push(buildPreparedPut(ownerId, tableName, incomingRow).stmt);
       }
     }
 
-    stmts.push('DELETE FROM tombstones');
+    stmts.push({
+      sql: 'DELETE FROM tombstones WHERE user_id = ?',
+      args: [ownerId],
+    });
     for (const tomb of mergedTombstones.values()) {
-      stmts.push(buildTombstoneUpsertStatement(tomb));
+      stmts.push(buildTombstoneUpsertStatement(ownerId, tomb));
     }
   }
 
@@ -835,5 +1078,5 @@ export async function syncCentralTables(
     await client.batch(stmts, 'write');
   }
 
-  return getAllCentralTables();
+  return getAllCentralTables(ownerId);
 }

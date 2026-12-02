@@ -13,6 +13,11 @@ vi.mock('@/lib/db/server-db', () => ({
   applyTableMutation: (...args: unknown[]) => mockApplyTableMutation(...args),
 }));
 
+// Auth is covered elsewhere; these tests target the error-logging path.
+vi.mock('@/lib/auth/session', () => ({
+  resolveRequestOwner: async () => ({ ok: true, ownerId: '', user: null }),
+}));
+
 import { GET, POST } from '@/app/api/db/sync/route';
 
 describe('/api/db/sync error logging', () => {
