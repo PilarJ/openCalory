@@ -182,10 +182,23 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         const accountUser = accountsEnabled ? (data.user ?? null) : null;
         useLoggerStore.getState().setAccountState(accountsEnabled, accountUser);
         // Never show (or sync) another account's local data on a shared device.
-        if (accountUser) await ensureLocalDataOwner(accountUser);
+        // Changes the server does not have are not deleted without asking: keep
+        // them and show the sign-in gate, which explains the loss first.
+        const keepsDeviceOnlyRecords =
+          accountUser !== null && (await countDeviceOnlyRecords(accountUser)) > 0;
+        if (accountUser && !keepsDeviceOnlyRecords) await ensureLocalDataOwner(accountUser);
 
         await waitMinHold();
         if (!isMountedRef.current) return;
+
+        if (keepsDeviceOnlyRecords) {
+          const store = useLoggerStore.getState();
+          store.setAccountState(true, null);
+          store.setSyncAuthLocked(true);
+          setStatusLabel("Sign-in Required");
+          setPhase("locked");
+          return;
+        }
 
         if (data.authRequired && !data.authenticated) {
           useLoggerStore.getState().setSyncAuthLocked(true);

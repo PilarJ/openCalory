@@ -6,6 +6,7 @@ import { SyncUnlockCard } from '../sync-unlock-modal';
 import { useLoggerStore } from '@/stores/logger-store';
 import { db } from '@/lib/db/opencalory-db';
 import { DATA_OWNER_KEY } from '@/lib/auth/data-owner';
+import { MIGRATED_KEY } from '@/lib/db/cloud-sync';
 import { setUserLocalOnly } from '@/lib/config/local-only';
 
 function jsonResponse(body: unknown, status = 200) {
@@ -15,8 +16,10 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+/** The previous owner's diary, already on the server (unsynced data needs a confirmation). */
 async function seedForeignDiary() {
   window.localStorage.setItem(DATA_OWNER_KEY, 'u-previous');
+  window.localStorage.setItem(MIGRATED_KEY, '1');
   await db.foodLogs.put({
     id: 'log-previous',
     date: '2026-11-15',

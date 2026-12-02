@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { KeyRound, LogOut, ShieldCheck, UserRound } from 'lucide-react';
 import { useLoggerStore } from '@/stores/logger-store';
 import { AccountAuthCard } from '@/components/auth/account-auth-card';
-import { clearLocalUserData } from '@/lib/auth/data-owner';
+import { DeviceDataLossConfirm } from '@/components/auth/device-data-loss-confirm';
+import { clearLocalUserData, countDeviceOnlyRecords } from '@/lib/auth/data-owner';
 import { db } from '@/lib/db/opencalory-db';
 import { isCloudSyncEnabled, syncWithCentralDb } from '@/lib/db/cloud-sync';
 
@@ -201,12 +202,23 @@ export function AccountCard() {
   const accountsEnabled = useLoggerStore((s) => s.accountsEnabled);
   const accountUser = useLoggerStore((s) => s.accountUser);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  /** Unsynced records signing out would delete (awaiting confirmation). */
+  const [pendingLoss, setPendingLoss] = useState<number | null>(null);
 
-  const signOut = async () => {
+  const signOut = async (confirmedLoss: boolean) => {
     setIsSigningOut(true);
+    // Push pending local changes first; they would be lost with the local copy.
+    if (isCloudSyncEnabled()) await syncWithCentralDb(db).catch(() => {});
+    // Still not on the server (offline, sync failed): explain and let the user cancel.
+    if (!confirmedLoss) {
+      const records = await countDeviceOnlyRecords(null).catch(() => 0);
+      if (records > 0) {
+        setPendingLoss(records);
+        setIsSigningOut(false);
+        return;
+      }
+    }
     try {
-      // Push pending local changes first; they would be lost with the local copy.
-      if (isCloudSyncEnabled()) await syncWithCentralDb(db).catch(() => {});
       await fetch('/api/auth/logout', { method: 'POST' });
     } finally {
       // Clear even if the request failed: the next person must not see this diary.
@@ -248,7 +260,7 @@ export function AccountCard() {
             <button
               type="button"
               className={`${BUTTON} shrink-0 whitespace-nowrap`}
-              onClick={() => void signOut()}
+              onClick={() => void signOut(false)}
               disabled={isSigningOut}
             >
               <LogOut className="w-3.5 h-3.5 inline mr-1" aria-hidden="true" />
@@ -258,6 +270,17 @@ export function AccountCard() {
           <p className="text-[11px] text-muted-foreground">
             Signing out removes this account&apos;s data from this device; it stays on the server.
           </p>
+          {pendingLoss !== null && (
+            <DeviceDataLossConfirm
+              records={pendingLoss}
+              action="Signing out"
+              reason="They were not synced to the server yet, so they would be lost."
+              confirmLabel="Delete and sign out"
+              cancelLabel="Cancel"
+              onConfirm={() => void signOut(true)}
+              onCancel={() => setPendingLoss(null)}
+            />
+          )}
           <ApiTokensSection />
           {accountUser.role === 'admin' && <AdminUsersSection selfId={accountUser.id} />}
         </>

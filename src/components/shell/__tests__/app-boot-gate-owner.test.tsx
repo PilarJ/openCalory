@@ -163,6 +163,34 @@ describe('AppBootGate local data isolation (shared device)', () => {
     expect(syncCalls(fetchMock)).toHaveLength(0);
   });
 
+  it("keeps account A's unsynced entry (no silent wipe) when the server confirms account B", async () => {
+    // Security review round 3: switching owner must not delete device-only changes unasked.
+    await seedDiaryOf(ownerA.id);
+    window.localStorage.setItem(MIGRATED_KEY, '1');
+    window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(json({ authRequired: true, authenticated: true, accountsEnabled: true, user: userB }))
+    );
+    renderGate();
+    await expectLockedWithDiaryKept();
+    expect(useLoggerStore.getState().accountUser).toBeNull();
+    expect(syncCalls(fetchMock)).toHaveLength(0);
+  });
+
+  it('wipes account A\'s already-synced diary when the server confirms account B', async () => {
+    setCloudSyncEnabledForTests(false);
+    await seedDiaryOf(ownerA.id);
+    window.localStorage.setItem(MIGRATED_KEY, '1');
+    setCloudSyncEnabledForTests(true);
+    stubFetch(() =>
+      Promise.resolve(json({ authRequired: true, authenticated: true, accountsEnabled: true, user: userB }))
+    );
+    renderGate();
+    expect(await screen.findByTestId('diary-page', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(await db.foodLogs.count()).toBe(0);
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(userB.id);
+  });
+
   it('does not reveal or sync account data after a passphrase-only unlock', async () => {
     await seedDiaryOf(ownerA.id);
     const fetchMock = stubFetch(

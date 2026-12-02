@@ -5,6 +5,7 @@ import { KeyRound, Mail, UserRound } from 'lucide-react';
 import { useLoggerStore, type SignedInAccount } from '@/stores/logger-store';
 import { ShakeOnError } from '@/components/motion/motion-primitives';
 import {
+  countDeviceOnlyRecords,
   countDiaryRecords,
   ensureLocalDataOwner,
   isAnonymousLocalDiary,
@@ -49,8 +50,11 @@ export function AccountAuthCard({
   const [needsSyncKey, setNeedsSyncKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  /** Anonymous diary records signing in would delete (awaiting confirmation). */
-  const [pendingLoss, setPendingLoss] = useState<number | null>(null);
+  /** Device-only diary records signing in would delete (awaiting confirmation). */
+  const [pendingLoss, setPendingLoss] = useState<{
+    records: number;
+    anonymous: boolean;
+  } | null>(null);
 
   const submit = async (confirmedLoss: boolean) => {
     if (!email.trim() || !password || isSubmitting) return;
@@ -62,7 +66,7 @@ export function AccountAuthCard({
       if (!confirmedLoss && isAnonymousLocalDiary()) {
         const records = await countDiaryRecords();
         if (records > 0) {
-          setPendingLoss(records);
+          setPendingLoss({ records, anonymous: true });
           return;
         }
       }
@@ -81,6 +85,18 @@ export function AccountAuthCard({
         if (data.syncKeyRequired) setNeedsSyncKey(true);
         setError(data.error || 'Sign-in failed. Please try again.');
         return;
+      }
+      // Only the server knows which account signed in. If switching the local
+      // diary to it deletes changes the server does not have (another account's
+      // unsynced entries), sign out again before anything syncs, explain the
+      // loss and sign in again only after the user confirmed it.
+      if (!confirmedLoss) {
+        const records = await countDeviceOnlyRecords(data.user);
+        if (records > 0) {
+          await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+          setPendingLoss({ records, anonymous: false });
+          return;
+        }
       }
       setPassword('');
       setSyncAccessKey('');
@@ -215,9 +231,13 @@ export function AccountAuthCard({
 
       {pendingLoss !== null && (
         <DeviceDataLossConfirm
-          records={pendingLoss}
+          records={pendingLoss.records}
           action={isRegister ? 'Creating an account' : 'Signing in'}
-          reason="This diary was started in Local-Only Mode without an account and is never attached to one."
+          reason={
+            pendingLoss.anonymous
+              ? 'This diary was started in Local-Only Mode without an account and is never attached to one.'
+              : 'They belong to the diary used here before and were not synced to the server yet; another account never inherits them.'
+          }
           confirmLabel={isRegister ? 'Delete and create account' : 'Delete and sign in'}
           cancelLabel="Cancel"
           onConfirm={() => void submit(true)}
