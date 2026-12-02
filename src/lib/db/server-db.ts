@@ -276,6 +276,9 @@ const DATA_TABLE_DDL: Record<string, string> = {
     CREATE INDEX IF NOT EXISTS idx_tombstones_deleted_at ON tombstones(deleted_at);`,
 };
 
+/** Per-user data tables (each has a `user_id` column after the migration). */
+export const PER_USER_SQL_TABLES = Object.keys(DATA_TABLE_DDL);
+
 /** Indexes of the pre-multi-user schema; dropped from the backup copies. */
 const LEGACY_INDEXES = [
   'idx_food_logs_date',

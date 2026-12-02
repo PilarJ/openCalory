@@ -12,6 +12,7 @@ import {
   resetServerDbForTests,
 } from '../server-db';
 import { registerUser } from '@/lib/auth/accounts';
+import { migrateMultiUser } from '../../../../scripts/migrate-multi-user';
 
 // Schema shipped before multi-user support (single-user mode).
 const LEGACY_SCHEMA = `
@@ -172,5 +173,19 @@ describe('multi-user migration of an existing single-user database', () => {
     const secondData = await getAllCentralTables(second.id);
     expect(secondData.counts).toMatchObject({ foodLogs: 0, userGoals: 0, weightLogs: 0 });
     expect((await getAllCentralTables(LEGACY_OWNER_ID)).counts.foodLogs).toBe(0);
+  });
+
+  it('migration script: backs up once, keeps row counts, second run is a no-op', async () => {
+    const first = await migrateMultiUser();
+    expect(first.migratedTables.length).toBeGreaterThan(0);
+    expect(first.backupFile && fs.existsSync(first.backupFile)).toBe(true);
+    expect(first.rowCounts).toMatchObject({ food_logs: 1, user_goals: 1, weight_logs: 1, tombstones: 1 });
+
+    resetServerDbForTests();
+    const second = await migrateMultiUser();
+    expect(second.migratedTables).toEqual([]);
+    expect(second.backupFile).toBeNull();
+    expect(second.rowCounts).toEqual(first.rowCounts);
+    expect((await getAllCentralTables(LEGACY_OWNER_ID)).tables.foodLogs).toEqual([log]);
   });
 });

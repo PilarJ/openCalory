@@ -18,7 +18,8 @@
     "food-db:pull": "npx tsx scripts/pull-food-catalog.ts",
     "food-db:audit": "cargo run --release --manifest-path tools/catalog-dedup/Cargo.toml -- audit --input public/data/food-catalog.db.gz",
     "food-db:dedup": "cargo run --release --manifest-path tools/catalog-dedup/Cargo.toml -- compact --input public/data/food-catalog.db.gz --output-gz public/data/food-catalog.db.gz --manifest public/data/catalog-manifest.json",
-    "rust:fts-ranker": "node scripts/build-fts-ranker-wasm.mjs"
+    "rust:fts-ranker": "node scripts/build-fts-ranker-wasm.mjs",
+    "db:migrate-multi-user": "npx tsx scripts/migrate-multi-user.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
