@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useId, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { KeyRound, Mail, UserRound } from 'lucide-react';
 import { useLoggerStore, type SignedInAccount } from '@/stores/logger-store';
 import { ShakeOnError } from '@/components/motion/motion-primitives';
@@ -58,9 +58,23 @@ export function AccountAuthCard({
     /** Endpoint to call on confirm: 'login' once registration already created the account. */
     retryMode: AuthMode;
   } | null>(null);
+  /**
+   * The submit in flight. Editing the form replaces it, so a submit that
+   * resumes after an await for an older form raises no confirmation, signs
+   * nobody in and leaves the local diary alone.
+   */
+  const attemptRef = useRef<AbortController | null>(null);
+
+  const cancelInFlightSubmit = () => {
+    attemptRef.current?.abort();
+    attemptRef.current = null;
+  };
 
   const submit = async (confirmedLoss: boolean, endpoint: AuthMode = mode) => {
     if (!email.trim() || !password || isSubmitting) return;
+    const attempt = new AbortController();
+    attemptRef.current = attempt;
+    const isStale = () => attemptRef.current !== attempt;
     setIsSubmitting(true);
     setError(null);
     try {
@@ -68,6 +82,7 @@ export function AccountAuthCard({
       // explain that first and let the user cancel.
       if (!confirmedLoss && isAnonymousLocalDiary()) {
         const records = await countDiaryRecords();
+        if (isStale()) return;
         if (records > 0) {
           setPendingLoss({ records, anonymous: true, retryMode: endpoint });
           return;
@@ -77,6 +92,7 @@ export function AccountAuthCard({
       // before creating it: cancelling then leaves no account behind.
       if (!confirmedLoss && endpoint === 'register') {
         const records = await countRecordsLostByRegistering();
+        if (isStale()) return;
         if (records > 0) {
           setPendingLoss({ records, anonymous: false, retryMode: endpoint });
           return;
@@ -91,8 +107,14 @@ export function AccountAuthCard({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: attempt.signal,
       });
       const data = (await res.json().catch(() => ({}))) as AuthResponse;
+      if (isStale()) {
+        // The server may have signed in already: undo it, the user asked for something else.
+        if (res.ok) await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+        return;
+      }
       if (!res.ok || !data.user) {
         if (data.syncKeyRequired) setNeedsSyncKey(true);
         setError(data.error || 'Sign-in failed. Please try again.');
@@ -104,8 +126,9 @@ export function AccountAuthCard({
       // loss and sign in again only after the user confirmed it.
       if (!confirmedLoss) {
         const records = await countDeviceOnlyRecords(data.user);
-        if (records > 0) {
+        if (isStale() || records > 0) {
           await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+          if (isStale()) return;
           // The account exists now: registering again would fail (409).
           setPendingLoss({ records, anonymous: false, retryMode: 'login' });
           return;
@@ -119,9 +142,13 @@ export function AccountAuthCard({
       store.setSyncAuthLocked(false);
       onAuthenticated?.(data.user);
     } catch (err: unknown) {
+      if (isStale()) return; // cancelled by a form edit (AbortError)
       setError(err instanceof Error ? err.message : 'Unable to reach the server.');
     } finally {
-      setIsSubmitting(false);
+      if (!isStale()) {
+        attemptRef.current = null;
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -131,13 +158,16 @@ export function AccountAuthCard({
   };
 
   /**
-   * A pending confirmation belongs to the request it was raised for. Once the
-   * form changes (mode or credentials) it would send a different request, so
-   * dismiss it; submitting again re-checks for the new one.
+   * A pending confirmation, like a submit still in flight, belongs to the
+   * request it was raised for. Once the form changes (mode or credentials) it
+   * would send a different request, so dismiss it and cancel the submit;
+   * submitting again re-checks for the new one.
    */
   const editForm = (apply: () => void) => {
     apply();
+    cancelInFlightSubmit();
     setPendingLoss(null);
+    setIsSubmitting(false);
   };
 
   const isRegister = mode === 'register';
