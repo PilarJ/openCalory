@@ -39,8 +39,8 @@ const SYNC_TABLES = new Set<CentralTableName>([
   'pinnedFoods',
 ]);
 
-const MIGRATED_KEY = 'opencalory_central_migrated_v1';
-const DIRTY_SYNC_KEY = 'opencalory_dirty_sync';
+export const MIGRATED_KEY = 'opencalory_central_migrated_v1';
+export const DIRTY_SYNC_KEY = 'opencalory_dirty_sync';
 export const PENDING_REPLACE_SYNC_KEY = 'opencalory_pending_replace_sync';
 
 let forceEnableInTests = false;

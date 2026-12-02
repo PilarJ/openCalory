@@ -1,0 +1,83 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { db } from '@/lib/db/opencalory-db';
+import {
+  DIRTY_SYNC_KEY,
+  MIGRATED_KEY,
+  PENDING_REPLACE_SYNC_KEY,
+} from '@/lib/db/cloud-sync';
+import {
+  clearLocalUserData,
+  DATA_OWNER_KEY,
+  ensureLocalDataOwner,
+} from '../data-owner';
+
+const admin = { id: 'u-admin', role: 'admin' as const };
+const userB = { id: 'u-b', role: 'user' as const };
+
+async function seedDiary(name: string) {
+  await db.foodLogs.put({
+    id: `log-${name}`,
+    date: '2026-11-15',
+    mealSlot: 'lunch',
+    foodId: 'staple:chicken',
+    name,
+    source: 'staple',
+    amount: 100,
+    unit: 'g',
+    nutritionSnapshot: { calories: 165, protein: 31, carbs: 0, fat: 3.6, fiber: 0, micros: {} },
+    createdAt: 1,
+  } as never);
+}
+
+describe('local data owner (shared device)', () => {
+  beforeEach(async () => {
+    window.localStorage.clear();
+    await Promise.all(db.tables.map((table) => table.clear()));
+  });
+
+  it('lets the admin inherit legacy single-user data on first sign-in', async () => {
+    await seedDiary('legacy');
+    window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+    expect(await ensureLocalDataOwner(admin)).toBe(false);
+    expect(await db.foodLogs.count()).toBe(1);
+    expect(window.localStorage.getItem(DIRTY_SYNC_KEY)).toBe('1');
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(admin.id);
+  });
+
+  it('clears legacy data before a non-admin account uses the device', async () => {
+    await seedDiary('legacy');
+    expect(await ensureLocalDataOwner(userB)).toBe(true);
+    expect(await db.foodLogs.count()).toBe(0);
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(userB.id);
+  });
+
+  it('clears the previous owner data and sync flags when the account changes', async () => {
+    await ensureLocalDataOwner(admin);
+    await seedDiary('admin-entry');
+    window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+    window.localStorage.setItem(PENDING_REPLACE_SYNC_KEY, '1');
+    window.localStorage.setItem(MIGRATED_KEY, '1');
+
+    expect(await ensureLocalDataOwner(userB)).toBe(true);
+    expect(await db.foodLogs.count()).toBe(0);
+    // A pending "replace" push of the old owner's state must never run for the new one.
+    expect(window.localStorage.getItem(PENDING_REPLACE_SYNC_KEY)).toBeNull();
+    expect(window.localStorage.getItem(DIRTY_SYNC_KEY)).toBeNull();
+    expect(window.localStorage.getItem(MIGRATED_KEY)).toBeNull();
+  });
+
+  it('keeps data when the same account signs in again', async () => {
+    await ensureLocalDataOwner(userB);
+    await seedDiary('b-entry');
+    expect(await ensureLocalDataOwner(userB)).toBe(false);
+    expect(await db.foodLogs.count()).toBe(1);
+  });
+
+  it('clears data and the owner marker on logout', async () => {
+    await ensureLocalDataOwner(userB);
+    await seedDiary('b-entry');
+    await clearLocalUserData();
+    expect(await db.foodLogs.count()).toBe(0);
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBeNull();
+  });
+});

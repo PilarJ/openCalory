@@ -5,6 +5,8 @@ import { BootSplashOverlay, type BootOverlayMode } from "./boot-splash-overlay";
 import { useLoggerStore } from "@/stores/logger-store";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
+import { ensureLocalDataOwner } from "@/lib/auth/data-owner";
+import type { SignedInAccount } from "@/stores/logger-store";
 import {
   isEnvLocalOnly,
   isLocalOnlyMode,
@@ -138,20 +140,29 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         const data = (await res.json()) as {
           authRequired?: boolean;
           authenticated?: boolean;
+          accountsEnabled?: boolean;
+          user?: SignedInAccount | null;
         };
+        const accountsEnabled = data.accountsEnabled === true;
+        const accountUser = accountsEnabled ? (data.user ?? null) : null;
+        useLoggerStore.getState().setAccountState(accountsEnabled, accountUser);
+        // Never show (or sync) another account's local data on a shared device.
+        if (accountUser) await ensureLocalDataOwner(accountUser);
 
         await waitMinHold();
         if (!isMountedRef.current) return;
 
         if (data.authRequired && !data.authenticated) {
           useLoggerStore.getState().setSyncAuthLocked(true);
-          setStatusLabel("Passphrase Required");
+          setStatusLabel(accountsEnabled ? "Sign-in Required" : "Passphrase Required");
           setPhase("locked");
           return;
         }
 
         useLoggerStore.getState().setSyncAuthLocked(false);
-        revealApp(data.authRequired ? "Cloud Sync Verified" : "Ready");
+        revealApp(
+          accountUser ? "Signed In" : data.authRequired ? "Cloud Sync Verified" : "Ready"
+        );
       } catch {
         clearTimeout(timeoutId);
         await waitMinHold();

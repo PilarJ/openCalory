@@ -4,6 +4,7 @@ import React, { useId, useState } from 'react';
 import { KeyRound, Lock } from 'lucide-react';
 import { useLoggerStore } from '@/stores/logger-store';
 import { ShakeOnError } from '@/components/motion/motion-primitives';
+import { AccountAuthCard } from './account-auth-card';
 
 export interface SyncUnlockCardProps {
   onUnlocked?: () => void;
@@ -18,6 +19,12 @@ export function SyncUnlockCard({
   const [passphrase, setPassphrase] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const accountsEnabled = useLoggerStore((s) => s.accountsEnabled);
+
+  // Multi-user instances: the passphrase no longer grants access, an account does.
+  if (accountsEnabled) {
+    return <AccountAuthCard compact={compact} onAuthenticated={() => onUnlocked?.()} />;
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -8,6 +8,12 @@ import type {
 } from '@/types/nutrition';
 import type { TransitionDirection } from '@/lib/motion';
 
+export interface SignedInAccount {
+  id: string;
+  email: string;
+  role: 'admin' | 'user';
+}
+
 export type LogSheetType =
   | 'ai-scan'
   | 'barcode'
@@ -52,6 +58,9 @@ export interface LoggerState {
   isCommandPaletteOpen: boolean;
   isOnboardingOpen: boolean;
   syncAuthLocked: boolean;
+  /** Server has user accounts (multi-user mode); sign-in replaces the sync passphrase. */
+  accountsEnabled: boolean;
+  accountUser: SignedInAccount | null;
   openSheet: (sheet: LogSheetType, mealSlot?: string) => void;
   closeSheet: () => void;
   setSearchInitialQuery: (query: string) => void;
@@ -69,6 +78,7 @@ export interface LoggerState {
   openOnboarding: () => void;
   closeOnboarding: () => void;
   setSyncAuthLocked: (locked: boolean) => void;
+  setAccountState: (accountsEnabled: boolean, accountUser: SignedInAccount | null) => void;
 }
 
 export function getTodayIsoDate(): string {
@@ -113,6 +123,8 @@ export const useLoggerStore = create<LoggerState>((set) => ({
   isCommandPaletteOpen: false,
   isOnboardingOpen: false,
   syncAuthLocked: false,
+  accountsEnabled: false,
+  accountUser: null,
   openSheet: (sheet, mealSlot) =>
     set((state) => ({
       activeSheet: sheet,
@@ -157,4 +169,5 @@ export const useLoggerStore = create<LoggerState>((set) => ({
   openOnboarding: () => set({ isOnboardingOpen: true }),
   closeOnboarding: () => set({ isOnboardingOpen: false }),
   setSyncAuthLocked: (locked) => set({ syncAuthLocked: locked }),
+  setAccountState: (accountsEnabled, accountUser) => set({ accountsEnabled, accountUser }),
 }));

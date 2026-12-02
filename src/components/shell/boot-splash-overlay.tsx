@@ -3,6 +3,7 @@
 import React from "react";
 import { Check, HardDrive, Lock, ShieldCheck } from "lucide-react";
 import { SyncUnlockCard } from "@/components/auth/sync-unlock-modal";
+import { useLoggerStore } from "@/stores/logger-store";
 
 export type BootOverlayMode = "checking" | "confirmed" | "locked";
 
@@ -29,6 +30,7 @@ export function BootSplashOverlay({
   onUnlocked,
   onContinueLocalOnly,
 }: BootSplashOverlayProps) {
+  const accountsEnabled = useLoggerStore((s) => s.accountsEnabled);
   if (!visible) return null;
 
   const size = 84;
@@ -178,10 +180,12 @@ export function BootSplashOverlay({
               </div>
               <div className="min-w-0">
                 <h1 className="text-sm font-bold text-foreground tracking-tight">
-                  Cloud Sync Passphrase Required
+                  {accountsEnabled ? "Sign In Required" : "Cloud Sync Passphrase Required"}
                 </h1>
                 <p className="text-[11px] text-muted-foreground">
-                  Verify access to load your nutrition workspace
+                  {accountsEnabled
+                    ? "Sign in to load your own nutrition workspace"
+                    : "Verify access to load your nutrition workspace"}
                 </p>
               </div>
             </div>

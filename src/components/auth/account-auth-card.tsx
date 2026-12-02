@@ -1,0 +1,204 @@
+'use client';
+
+import React, { useId, useState } from 'react';
+import { KeyRound, Mail, UserRound } from 'lucide-react';
+import { useLoggerStore, type SignedInAccount } from '@/stores/logger-store';
+import { ShakeOnError } from '@/components/motion/motion-primitives';
+import { ensureLocalDataOwner } from '@/lib/auth/data-owner';
+
+type AuthMode = 'login' | 'register';
+
+export interface AccountAuthCardProps {
+  onAuthenticated?: (user: SignedInAccount) => void;
+  compact?: boolean;
+  initialMode?: AuthMode;
+}
+
+interface AuthResponse {
+  ok?: boolean;
+  user?: SignedInAccount;
+  error?: string;
+  syncKeyRequired?: boolean;
+}
+
+const INPUT_CLASS =
+  'w-full h-9 pl-8 pr-3 rounded-xl bg-card border border-border/60 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-border-focus';
+
+/**
+ * E-mail + password sign-in / registration for multi-user instances. The very
+ * first account takes over the existing single-user data, so the server may
+ * ask for the old sync passphrase (syncKeyRequired).
+ */
+export function AccountAuthCard({
+  onAuthenticated,
+  compact = false,
+  initialMode = 'login',
+}: AccountAuthCardProps) {
+  const emailId = useId();
+  const passwordId = useId();
+  const syncKeyId = useId();
+  const [mode, setMode] = useState<AuthMode>(initialMode);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [syncAccessKey, setSyncAccessKey] = useState('');
+  const [needsSyncKey, setNeedsSyncKey] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !password || isSubmitting) return;
+    setIsSubmitting(true);
+    setError(null);
+    try {
+      const body =
+        mode === 'register'
+          ? { email: email.trim(), password, ...(needsSyncKey ? { syncAccessKey } : {}) }
+          : { email: email.trim(), password };
+      const res = await fetch(`/api/auth/${mode}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as AuthResponse;
+      if (!res.ok || !data.user) {
+        if (data.syncKeyRequired) setNeedsSyncKey(true);
+        setError(data.error || 'Sign-in failed. Please try again.');
+        return;
+      }
+      setPassword('');
+      setSyncAccessKey('');
+      await ensureLocalDataOwner(data.user);
+      const store = useLoggerStore.getState();
+      store.setAccountState(true, data.user);
+      store.setSyncAuthLocked(false);
+      onAuthenticated?.(data.user);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to reach the server.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const isRegister = mode === 'register';
+
+  return (
+    <form
+      onSubmit={handleSubmit}
+      className={
+        compact
+          ? 'bg-surface-sub border border-border/50 rounded-xl p-3 space-y-2.5'
+          : 'bg-card border border-border/50 rounded-2xl p-4 sm:p-5 space-y-3'
+      }
+      data-testid="account-auth-card"
+    >
+      <div className="flex items-start gap-2.5">
+        <div className="w-7 h-7 rounded-xl bg-card flex items-center justify-center text-[var(--neutral-over)] shrink-0 border border-border/50">
+          <UserRound className="w-3.5 h-3.5" aria-hidden="true" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-foreground">
+            {isRegister ? 'Create your account' : 'Sign in to your account'}
+          </p>
+          <p className="text-[11px] text-muted-foreground leading-relaxed">
+            Each account sees only its own diary, goals and weight.
+          </p>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <label htmlFor={emailId} className="sr-only">
+          E-mail
+        </label>
+        <div className="relative">
+          <Mail
+            className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            id={emailId}
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="E-mail"
+            autoComplete="email"
+            required
+            disabled={isSubmitting}
+            className={INPUT_CLASS}
+          />
+        </div>
+        <label htmlFor={passwordId} className="sr-only">
+          Password
+        </label>
+        <div className="relative">
+          <KeyRound
+            className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            aria-hidden="true"
+          />
+          <input
+            id={passwordId}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder={isRegister ? 'Password (min. 10 characters)' : 'Password'}
+            autoComplete={isRegister ? 'new-password' : 'current-password'}
+            required
+            disabled={isSubmitting}
+            className={INPUT_CLASS}
+          />
+        </div>
+        {isRegister && needsSyncKey && (
+          <>
+            <label htmlFor={syncKeyId} className="text-[11px] text-muted-foreground block">
+              The first account takes over the existing data. Enter the current sync passphrase.
+            </label>
+            <div className="relative">
+              <KeyRound
+                className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                id={syncKeyId}
+                type="password"
+                value={syncAccessKey}
+                onChange={(e) => setSyncAccessKey(e.target.value)}
+                placeholder="Sync passphrase"
+                autoComplete="off"
+                disabled={isSubmitting}
+                className={INPUT_CLASS}
+              />
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setMode(isRegister ? 'login' : 'register');
+            setError(null);
+          }}
+          className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+        >
+          {isRegister ? 'I already have an account' : 'Create an account'}
+        </button>
+        <button
+          type="submit"
+          disabled={isSubmitting || !email.trim() || !password}
+          className="touch-target tactile-press h-9 px-4 rounded-full text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50 shrink-0"
+        >
+          {isSubmitting ? 'Please wait...' : isRegister ? 'Create account' : 'Sign in'}
+        </button>
+      </div>
+
+      {error && (
+        <ShakeOnError shakeKey={error}>
+          <p className="text-[11px] text-[var(--neutral-over)]" role="status">
+            {error}
+          </p>
+        </ShakeOnError>
+      )}
+    </form>
+  );
+}
