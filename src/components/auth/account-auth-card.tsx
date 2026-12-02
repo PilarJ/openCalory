@@ -7,6 +7,7 @@ import { ShakeOnError } from '@/components/motion/motion-primitives';
 import {
   countDeviceOnlyRecords,
   countDiaryRecords,
+  countRecordsLostByRegistering,
   ensureLocalDataOwner,
   isAnonymousLocalDiary,
 } from '@/lib/auth/data-owner';
@@ -54,9 +55,11 @@ export function AccountAuthCard({
   const [pendingLoss, setPendingLoss] = useState<{
     records: number;
     anonymous: boolean;
+    /** Endpoint to call on confirm: 'login' once registration already created the account. */
+    retryMode: AuthMode;
   } | null>(null);
 
-  const submit = async (confirmedLoss: boolean) => {
+  const submit = async (confirmedLoss: boolean, endpoint: AuthMode = mode) => {
     if (!email.trim() || !password || isSubmitting) return;
     setIsSubmitting(true);
     setError(null);
@@ -66,16 +69,25 @@ export function AccountAuthCard({
       if (!confirmedLoss && isAnonymousLocalDiary()) {
         const records = await countDiaryRecords();
         if (records > 0) {
-          setPendingLoss({ records, anonymous: true });
+          setPendingLoss({ records, anonymous: true, retryMode: endpoint });
+          return;
+        }
+      }
+      // A new account never owns a diary that belongs to an account, so ask
+      // before creating it: cancelling then leaves no account behind.
+      if (!confirmedLoss && endpoint === 'register') {
+        const records = await countRecordsLostByRegistering();
+        if (records > 0) {
+          setPendingLoss({ records, anonymous: false, retryMode: endpoint });
           return;
         }
       }
       setPendingLoss(null);
       const body =
-        mode === 'register'
+        endpoint === 'register'
           ? { email: email.trim(), password, ...(needsSyncKey ? { syncAccessKey } : {}) }
           : { email: email.trim(), password };
-      const res = await fetch(`/api/auth/${mode}`, {
+      const res = await fetch(`/api/auth/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -94,7 +106,8 @@ export function AccountAuthCard({
         const records = await countDeviceOnlyRecords(data.user);
         if (records > 0) {
           await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-          setPendingLoss({ records, anonymous: false });
+          // The account exists now: registering again would fail (409).
+          setPendingLoss({ records, anonymous: false, retryMode: 'login' });
           return;
         }
       }
@@ -240,7 +253,7 @@ export function AccountAuthCard({
           }
           confirmLabel={isRegister ? 'Delete and create account' : 'Delete and sign in'}
           cancelLabel="Cancel"
-          onConfirm={() => void submit(true)}
+          onConfirm={() => void submit(true, pendingLoss.retryMode)}
           onCancel={() => setPendingLoss(null)}
         />
       )}

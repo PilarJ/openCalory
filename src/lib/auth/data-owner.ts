@@ -118,6 +118,20 @@ export async function countDeviceOnlyRecords(nextOwner: DataOwnerUser | null): P
 }
 
 /**
+ * Device-only records that registering a new account is known to delete
+ * before the account exists: a new account never owns a diary that already
+ * belongs to an account. Single-user (no owner) data returns 0 here because
+ * the first account (admin) inherits it; only the server knows the new role,
+ * so that case is checked with `countDeviceOnlyRecords` after registration.
+ */
+export async function countRecordsLostByRegistering(): Promise<number> {
+  const previousOwner = readLocalOwnerMarker();
+  if (previousOwner === null) return 0;
+  if (previousOwner === ANONYMOUS_LOCAL_OWNER) return countDiaryRecords();
+  return hasUnsyncedChanges() ? countDiaryRecords() : 0;
+}
+
+/**
  * Deletes an anonymous local diary (after the user confirmed it). Leaves
  * account-owned data untouched.
  */

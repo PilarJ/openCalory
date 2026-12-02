@@ -10,6 +10,7 @@ import {
   ANONYMOUS_LOCAL_OWNER,
   clearLocalUserData,
   countDeviceOnlyRecords,
+  countRecordsLostByRegistering,
   DATA_OWNER_KEY,
   ensureLocalDataOwner,
 } from '../data-owner';
@@ -152,6 +153,34 @@ describe('local data owner (shared device)', () => {
       await seedDiary('anonymous');
       expect(await countDeviceOnlyRecords(admin)).toBe(1);
       expect(await countDeviceOnlyRecords(null)).toBe(0);
+    });
+  });
+
+  /**
+   * QA finding (PR #3, round 2): registration created the account before the
+   * data-loss prompt. What a new account is known to delete must be counted
+   * before the account exists.
+   */
+  describe('countRecordsLostByRegistering', () => {
+    it("reports another account's unsynced records and an anonymous diary", async () => {
+      await seedDiary('device-only');
+      window.localStorage.setItem(DATA_OWNER_KEY, userB.id);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      expect(await countRecordsLostByRegistering()).toBe(1);
+      window.localStorage.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
+      window.localStorage.removeItem(DIRTY_SYNC_KEY);
+      expect(await countRecordsLostByRegistering()).toBe(1);
+    });
+
+    it('reports nothing for synced account data or single-user data the first account may inherit', async () => {
+      await seedDiary('kept');
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(DATA_OWNER_KEY, userB.id);
+      expect(await countRecordsLostByRegistering()).toBe(0);
+      window.localStorage.removeItem(DATA_OWNER_KEY);
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      expect(await countRecordsLostByRegistering()).toBe(0);
     });
   });
 });
