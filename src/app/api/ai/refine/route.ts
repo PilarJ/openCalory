@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { getServerAiConfig, callVisionChatCompletion, AiServiceError } from '@/lib/ai/openai-compat';
 import { parseAiJsonResponse, AiMealScanResponseSchema } from '@/lib/ai/schemas';
 import { enrichMealItemsWithStaples } from '@/lib/foods/staples-search';
-import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { NO_STORE_HEADERS } from '@/lib/auth/sync-auth';
+import { requireRequestAuth } from '@/lib/auth/session';
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 import type { Micronutrients } from '@/types/nutrition';
@@ -19,7 +20,7 @@ async function handlePost(request: Request) {
   const localOnlyError = requireNotServerLocalOnly();
   if (localOnlyError) return localOnlyError;
 
-  const authError = requireSyncAuth(request);
+  const authError = await requireRequestAuth(request);
   if (authError) return authError;
 
   let body: unknown;
