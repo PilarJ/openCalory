@@ -130,7 +130,18 @@ export function AccountAuthCard({
     void submit(false);
   };
 
+  /**
+   * A pending confirmation belongs to the request it was raised for. Once the
+   * form changes (mode or credentials) it would send a different request, so
+   * dismiss it; submitting again re-checks for the new one.
+   */
+  const editForm = (apply: () => void) => {
+    apply();
+    setPendingLoss(null);
+  };
+
   const isRegister = mode === 'register';
+  const pendingIsRegister = pendingLoss?.retryMode === 'register';
 
   return (
     <form
@@ -169,7 +180,7 @@ export function AccountAuthCard({
             id={emailId}
             type="email"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => editForm(() => setEmail(e.target.value))}
             placeholder="E-mail"
             autoComplete="email"
             required
@@ -189,7 +200,7 @@ export function AccountAuthCard({
             id={passwordId}
             type="password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => editForm(() => setPassword(e.target.value))}
             placeholder={isRegister ? 'Password (min. 10 characters)' : 'Password'}
             autoComplete={isRegister ? 'new-password' : 'current-password'}
             required
@@ -211,7 +222,7 @@ export function AccountAuthCard({
                 id={syncKeyId}
                 type="password"
                 value={syncAccessKey}
-                onChange={(e) => setSyncAccessKey(e.target.value)}
+                onChange={(e) => editForm(() => setSyncAccessKey(e.target.value))}
                 placeholder="Sync passphrase"
                 autoComplete="off"
                 disabled={isSubmitting}
@@ -225,10 +236,12 @@ export function AccountAuthCard({
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => {
-            setMode(isRegister ? 'login' : 'register');
-            setError(null);
-          }}
+          onClick={() =>
+            editForm(() => {
+              setMode(isRegister ? 'login' : 'register');
+              setError(null);
+            })
+          }
           className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
         >
           {isRegister ? 'I already have an account' : 'Create an account'}
@@ -245,13 +258,13 @@ export function AccountAuthCard({
       {pendingLoss !== null && (
         <DeviceDataLossConfirm
           records={pendingLoss.records}
-          action={isRegister ? 'Creating an account' : 'Signing in'}
+          action={pendingIsRegister ? 'Creating an account' : 'Signing in'}
           reason={
             pendingLoss.anonymous
               ? 'This diary was started in Local-Only Mode without an account and is never attached to one.'
               : 'They belong to the diary used here before and were not synced to the server yet; another account never inherits them.'
           }
-          confirmLabel={isRegister ? 'Delete and create account' : 'Delete and sign in'}
+          confirmLabel={pendingIsRegister ? 'Delete and create account' : 'Delete and sign in'}
           cancelLabel="Cancel"
           onConfirm={() => void submit(true, pendingLoss.retryMode)}
           onCancel={() => setPendingLoss(null)}

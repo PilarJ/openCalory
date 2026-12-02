@@ -129,7 +129,8 @@ describe('AccountAuthCard: registering over unsynced single-user (no owner) data
     const onAuthenticated = vi.fn();
     render(<AccountAuthCard initialMode="register" onAuthenticated={onAuthenticated} />);
     register();
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete and create account' }));
+    // The account exists already, so the button names what it does: sign in.
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete and sign in' }));
 
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith(newUser));
     expect(calls(fetchMock, '/api/auth/register')).toHaveLength(1);
