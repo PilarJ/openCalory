@@ -22,6 +22,7 @@ import type {
 } from './server-db';
 import { useLoggerStore } from '@/stores/logger-store';
 import { isLocalOnlyMode } from '@/lib/config/local-only';
+import { isAnonymousLocalDiary } from '@/lib/auth/local-owner-marker';
 
 export class SyncAuthError extends Error {
   constructor(message = 'Sync authentication required') {
@@ -123,7 +124,8 @@ export function setCloudSyncEnabledForTests(enabled: boolean): void {
 }
 
 export function isCloudSyncEnabled(): boolean {
-  if (isLocalOnlyMode()) {
+  // A diary without an account owner stays on this device in every mode.
+  if (isLocalOnlyMode() || isAnonymousLocalDiary()) {
     return false;
   }
   return (
@@ -160,7 +162,7 @@ export function pushMutationToCentralDb(payload: {
   deletedAt?: number;
 }): Promise<void> {
   const run = async () => {
-    if (isLocalOnlyMode()) {
+    if (isLocalOnlyMode() || isAnonymousLocalDiary()) {
       return;
     }
     try {
@@ -567,6 +569,12 @@ export async function syncWithCentralDb(
   dbInstance: OpenCaloryDB,
   options?: { forcePushMode?: 'merge' | 'replace' }
 ): Promise<CentralSyncResult> {
+  if (isAnonymousLocalDiary()) {
+    // Pushing (or pulling into) a diary that belongs to no account would
+    // attach it to whoever is signed in.
+    throw new Error('This local diary belongs to no account and is never synced.');
+  }
+
   if (options?.forcePushMode === 'replace') {
     safeSetLocalStorage(PENDING_REPLACE_SYNC_KEY, '1');
   }

@@ -4,7 +4,12 @@ import React, { useId, useState } from 'react';
 import { KeyRound, Mail, UserRound } from 'lucide-react';
 import { useLoggerStore, type SignedInAccount } from '@/stores/logger-store';
 import { ShakeOnError } from '@/components/motion/motion-primitives';
-import { ensureLocalDataOwner } from '@/lib/auth/data-owner';
+import {
+  countDiaryRecords,
+  ensureLocalDataOwner,
+  isAnonymousLocalDiary,
+} from '@/lib/auth/data-owner';
+import { DeviceDataLossConfirm } from './device-data-loss-confirm';
 
 type AuthMode = 'login' | 'register';
 
@@ -44,13 +49,24 @@ export function AccountAuthCard({
   const [needsSyncKey, setNeedsSyncKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  /** Anonymous diary records signing in would delete (awaiting confirmation). */
+  const [pendingLoss, setPendingLoss] = useState<number | null>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submit = async (confirmedLoss: boolean) => {
     if (!email.trim() || !password || isSubmitting) return;
     setIsSubmitting(true);
     setError(null);
     try {
+      // An account never inherits an anonymous diary, so signing in deletes it:
+      // explain that first and let the user cancel.
+      if (!confirmedLoss && isAnonymousLocalDiary()) {
+        const records = await countDiaryRecords();
+        if (records > 0) {
+          setPendingLoss(records);
+          return;
+        }
+      }
+      setPendingLoss(null);
       const body =
         mode === 'register'
           ? { email: email.trim(), password, ...(needsSyncKey ? { syncAccessKey } : {}) }
@@ -78,6 +94,11 @@ export function AccountAuthCard({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submit(false);
   };
 
   const isRegister = mode === 'register';
@@ -191,6 +212,18 @@ export function AccountAuthCard({
           {isSubmitting ? 'Please wait...' : isRegister ? 'Create account' : 'Sign in'}
         </button>
       </div>
+
+      {pendingLoss !== null && (
+        <DeviceDataLossConfirm
+          records={pendingLoss}
+          action={isRegister ? 'Creating an account' : 'Signing in'}
+          reason="This diary was started in Local-Only Mode without an account and is never attached to one."
+          confirmLabel={isRegister ? 'Delete and create account' : 'Delete and sign in'}
+          cancelLabel="Cancel"
+          onConfirm={() => void submit(true)}
+          onCancel={() => setPendingLoss(null)}
+        />
+      )}
 
       {error && (
         <ShakeOnError shakeKey={error}>

@@ -7,7 +7,9 @@ import {
   setCloudSyncEnabledForTests,
 } from '@/lib/db/cloud-sync';
 import {
+  ANONYMOUS_LOCAL_OWNER,
   clearLocalUserData,
+  countDeviceOnlyRecords,
   DATA_OWNER_KEY,
   ensureLocalDataOwner,
 } from '../data-owner';
@@ -101,6 +103,55 @@ describe('local data owner (shared device)', () => {
 
       expect(await db.foodLogs.count()).toBe(0);
       expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * QA finding (PR #3, round 1): "Continue in Local-Only Mode" deleted an
+   * unsynced entry without warning. Every owner switch must report what only
+   * this device has, so the UI can explain it and let the user cancel.
+   */
+  describe('countDeviceOnlyRecords', () => {
+    it('reports unsynced account changes that a new anonymous diary would delete', async () => {
+      window.localStorage.setItem(DATA_OWNER_KEY, userB.id);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      await seedDiary('unsynced');
+      expect(await countDeviceOnlyRecords(null)).toBe(1);
+    });
+
+    it('treats a pending replace push and a never-migrated copy as unsynced', async () => {
+      window.localStorage.setItem(DATA_OWNER_KEY, userB.id);
+      await seedDiary('never-migrated');
+      expect(await countDeviceOnlyRecords(null)).toBe(1);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(PENDING_REPLACE_SYNC_KEY, '1');
+      expect(await countDeviceOnlyRecords(null)).toBe(1);
+    });
+
+    it('reports nothing when the server already has the account data', async () => {
+      window.localStorage.setItem(DATA_OWNER_KEY, userB.id);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      await seedDiary('synced');
+      expect(await countDeviceOnlyRecords(null)).toBe(0);
+      expect(await countDeviceOnlyRecords(admin)).toBe(0);
+    });
+
+    it('reports nothing when the data is kept (same owner, admin inherits legacy data)', async () => {
+      await seedDiary('kept');
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      expect(await countDeviceOnlyRecords(admin)).toBe(0);
+      expect(await countDeviceOnlyRecords(null)).toBe(0);
+      window.localStorage.setItem(DATA_OWNER_KEY, userB.id);
+      expect(await countDeviceOnlyRecords(userB)).toBe(0);
+    });
+
+    it('reports an anonymous diary as lost to any account, kept by a new anonymous diary', async () => {
+      window.localStorage.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      await seedDiary('anonymous');
+      expect(await countDeviceOnlyRecords(admin)).toBe(1);
+      expect(await countDeviceOnlyRecords(null)).toBe(0);
     });
   });
 });

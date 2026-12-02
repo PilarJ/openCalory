@@ -3,6 +3,7 @@
 import React from "react";
 import { Check, HardDrive, Lock, ShieldCheck } from "lucide-react";
 import { SyncUnlockCard } from "@/components/auth/sync-unlock-modal";
+import { DeviceDataLossConfirm } from "@/components/auth/device-data-loss-confirm";
 import { useLoggerStore } from "@/stores/logger-store";
 
 export type BootOverlayMode = "checking" | "confirmed" | "locked";
@@ -14,6 +15,10 @@ export interface BootSplashOverlayProps {
   mode?: BootOverlayMode;
   onUnlocked?: () => void;
   onContinueLocalOnly?: () => void;
+  /** Records "Continue in Local-Only Mode" would delete; set while awaiting confirmation. */
+  localOnlyLoss?: number | null;
+  onConfirmLocalOnlyLoss?: () => void;
+  onCancelLocalOnlyLoss?: () => void;
 }
 
 /**
@@ -29,6 +34,9 @@ export function BootSplashOverlay({
   mode = "checking",
   onUnlocked,
   onContinueLocalOnly,
+  localOnlyLoss = null,
+  onConfirmLocalOnlyLoss,
+  onCancelLocalOnlyLoss,
 }: BootSplashOverlayProps) {
   const accountsEnabled = useLoggerStore((s) => s.accountsEnabled);
   if (!visible) return null;
@@ -194,6 +202,17 @@ export function BootSplashOverlay({
 
             {onContinueLocalOnly && (
               <div className="pt-3 border-t border-border/50 space-y-2">
+                {localOnlyLoss !== null && localOnlyLoss > 0 ? (
+                  <DeviceDataLossConfirm
+                    records={localOnlyLoss}
+                    action="Continuing in Local-Only Mode"
+                    reason="They have not reached the server yet, and without signing in this device cannot keep an account's diary."
+                    confirmLabel="Delete and continue"
+                    cancelLabel="Cancel"
+                    onConfirm={() => onConfirmLocalOnlyLoss?.()}
+                    onCancel={() => onCancelLocalOnlyLoss?.()}
+                  />
+                ) : (
                 <button
                   type="button"
                   onClick={onContinueLocalOnly}
@@ -202,6 +221,7 @@ export function BootSplashOverlay({
                   <HardDrive className="w-3.5 h-3.5 text-foreground/80 shrink-0" aria-hidden="true" />
                   <span>Continue in Local-Only Mode</span>
                 </button>
+                )}
                 <p className="text-[11px] leading-relaxed text-center text-muted-foreground">
                   Stores everything on this device with Cloud Sync &amp; AI hidden. Server endpoints stay locked behind the passphrase. You can change this anytime in Settings.
                 </p>

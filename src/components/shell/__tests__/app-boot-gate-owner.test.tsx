@@ -4,8 +4,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { AppBootGate } from '../app-boot-gate';
 import { useLoggerStore } from '@/stores/logger-store';
 import { db } from '@/lib/db/opencalory-db';
-import { setCloudSyncEnabledForTests } from '@/lib/db/cloud-sync';
-import { setUserLocalOnly } from '@/lib/config/local-only';
+import { DIRTY_SYNC_KEY, MIGRATED_KEY, setCloudSyncEnabledForTests } from '@/lib/db/cloud-sync';
+import { isLocalOnlyMode, setUserLocalOnly } from '@/lib/config/local-only';
 import {
   ANONYMOUS_LOCAL_OWNER,
   DATA_OWNER_KEY,
@@ -97,7 +97,11 @@ describe('AppBootGate local data isolation (shared device)', () => {
   });
 
   it('reviewer scenario: session expired, "Continue in Local-Only Mode" starts an empty diary', async () => {
+    // The server already has this diary (seeded without the sync mirror).
+    setCloudSyncEnabledForTests(false);
     await seedDiaryOf(ownerA.id);
+    window.localStorage.setItem(MIGRATED_KEY, '1');
+    setCloudSyncEnabledForTests(true);
     const fetchMock = stubFetch(() =>
       Promise.resolve(json({ authRequired: true, authenticated: false, accountsEnabled: true, user: null }))
     );
@@ -201,5 +205,69 @@ describe('AppBootGate local data isolation (shared device)', () => {
     await seedDiaryOf(ANONYMOUS_LOCAL_OWNER);
     expect(await ensureLocalDataOwner({ id: 'u-admin', role: 'admin' })).toBe(true);
     expect(await db.foodLogs.count()).toBe(0);
+  });
+
+  /**
+   * QA finding (PR #3, round 1): "Continue in Local-Only Mode" on the account
+   * gate deleted an unsynced entry without warning. Explain first, allow cancel.
+   */
+  describe('unsynced local entries', () => {
+    async function openGateWithUnsyncedEntry() {
+      await seedDiaryOf(ownerA.id);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      const fetchMock = stubFetch(() =>
+        Promise.resolve(json({ authRequired: true, authenticated: false, accountsEnabled: true, user: null }))
+      );
+      renderGate();
+      fireEvent.click(await screen.findByText('Continue in Local-Only Mode', {}, { timeout: 3000 }));
+      return fetchMock;
+    }
+
+    it('reviewer scenario: warns before deleting and keeps the entry until confirmed', async () => {
+      await openGateWithUnsyncedEntry();
+
+      const warning = await screen.findByTestId('device-data-loss-confirm', {}, { timeout: 3000 });
+      expect(warning).toHaveTextContent('deletes 1 diary record saved only on this device');
+      expect(screen.queryByTestId('diary-page')).not.toBeInTheDocument();
+      expect(await db.foodLogs.count()).toBe(1);
+      expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ownerA.id);
+      expect(isLocalOnlyMode()).toBe(false);
+    });
+
+    it('Cancel keeps the entry and the sign-in gate', async () => {
+      await openGateWithUnsyncedEntry();
+      fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }, { timeout: 3000 }));
+
+      expect(await screen.findByText('Continue in Local-Only Mode')).toBeInTheDocument();
+      expect(screen.queryByTestId('device-data-loss-confirm')).not.toBeInTheDocument();
+      expect(await db.foodLogs.count()).toBe(1);
+      expect(window.localStorage.getItem(DIRTY_SYNC_KEY)).toBe('1');
+      expect(isLocalOnlyMode()).toBe(false);
+    });
+
+    it('deletes only after "Delete and continue" and never syncs the wipe', async () => {
+      const fetchMock = await openGateWithUnsyncedEntry();
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete and continue' }, { timeout: 3000 }));
+
+      expect(await screen.findByTestId('diary-page', {}, { timeout: 3000 })).toBeInTheDocument();
+      expect(await db.foodLogs.count()).toBe(0);
+      expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ANONYMOUS_LOCAL_OWNER);
+      expect(syncCalls(fetchMock)).toHaveLength(0);
+    });
+  });
+
+  it('keeps an anonymous diary local (not wiped, not synced) when Local-Only Mode was switched off elsewhere', async () => {
+    await seedDiaryOf(ANONYMOUS_LOCAL_OWNER);
+    const fetchMock = stubFetch(() =>
+      Promise.resolve(json({ authRequired: true, authenticated: true, accountsEnabled: true, user: ownerA }))
+    );
+    renderGate();
+
+    expect(await screen.findByTestId('diary-page', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(isLocalOnlyMode()).toBe(true);
+    expect(await db.foodLogs.count()).toBe(1);
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ANONYMOUS_LOCAL_OWNER);
+    expect(syncCalls(fetchMock)).toHaveLength(0);
   });
 });

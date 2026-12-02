@@ -5,19 +5,13 @@ import {
   PENDING_REPLACE_SYNC_KEY,
   withoutCentralSync,
 } from '@/lib/db/cloud-sync';
+import {
+  ANONYMOUS_LOCAL_OWNER,
+  DATA_OWNER_KEY,
+  readLocalOwnerMarker,
+} from './local-owner-marker';
 
-/**
- * Which account the browser's IndexedDB data belongs to. On a shared device
- * the local diary must not leak to (or be pushed under) another account.
- */
-export const DATA_OWNER_KEY = 'opencalory_data_owner';
-
-/**
- * Owner marker for a local diary started without an account ("Continue in
- * Local-Only Mode" on the sign-in gate). Never a real account id, so no
- * account inherits it as legacy data.
- */
-export const ANONYMOUS_LOCAL_OWNER = ':anonymous-local';
+export { ANONYMOUS_LOCAL_OWNER, DATA_OWNER_KEY, isAnonymousLocalDiary } from './local-owner-marker';
 
 const SYNC_STATE_KEYS = [MIGRATED_KEY, DIRTY_SYNC_KEY, PENDING_REPLACE_SYNC_KEY];
 
@@ -55,7 +49,7 @@ export async function clearLocalUserData(): Promise<void> {
  */
 export async function ensureLocalDataOwner(user: DataOwnerUser): Promise<boolean> {
   const store = storage();
-  const previousOwner = store?.getItem(DATA_OWNER_KEY) ?? null;
+  const previousOwner = readLocalOwnerMarker();
   if (previousOwner === user.id) return false;
 
   const inheritsLegacyData = previousOwner === null && user.role === 'admin';
@@ -70,7 +64,7 @@ export async function ensureLocalDataOwner(user: DataOwnerUser): Promise<boolean
  * account owner may only be shown after the server confirms that account.
  */
 export function getLocalAccountOwner(): string | null {
-  const owner = storage()?.getItem(DATA_OWNER_KEY) ?? null;
+  const owner = readLocalOwnerMarker();
   return owner === ANONYMOUS_LOCAL_OWNER ? null : owner;
 }
 
@@ -83,4 +77,51 @@ export async function startAnonymousLocalData(): Promise<void> {
   if (getLocalAccountOwner() === null) return;
   await clearLocalUserData();
   storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
+}
+
+/** Tables holding what the user entered (the food cache is re-downloadable). */
+const DIARY_TABLES = ['foodLogs', 'customRecipes', 'userGoals', 'weightLogs', 'pinnedFoods'] as const;
+
+/** Number of records the user entered into the local diary. */
+export async function countDiaryRecords(): Promise<number> {
+  const counts = await Promise.all(DIARY_TABLES.map((name) => db.table(name).count()));
+  return counts.reduce((sum, count) => sum + count, 0);
+}
+
+/** Local changes the server may not have yet (failed push, never migrated). */
+function hasUnsyncedChanges(): boolean {
+  const store = storage();
+  return (
+    store?.getItem(DIRTY_SYNC_KEY) === '1' ||
+    store?.getItem(PENDING_REPLACE_SYNC_KEY) === '1' ||
+    store?.getItem(MIGRATED_KEY) !== '1'
+  );
+}
+
+/**
+ * How many diary records exist only on this device and would be deleted if
+ * the local data switched to `nextOwner` (null: an anonymous local diary).
+ * UI must explain this and let the user cancel before such a switch.
+ */
+export async function countDeviceOnlyRecords(nextOwner: DataOwnerUser | null): Promise<number> {
+  const previousOwner = readLocalOwnerMarker();
+  if (previousOwner === ANONYMOUS_LOCAL_OWNER) {
+    // Kept by a new anonymous diary, deleted by any account.
+    return nextOwner === null ? 0 : countDiaryRecords();
+  }
+  if (nextOwner === null && previousOwner === null) return 0; // kept
+  if (nextOwner !== null) {
+    if (previousOwner === nextOwner.id) return 0;
+    if (previousOwner === null && nextOwner.role === 'admin') return 0; // inherited
+  }
+  return hasUnsyncedChanges() ? countDiaryRecords() : 0;
+}
+
+/**
+ * Deletes an anonymous local diary (after the user confirmed it). Leaves
+ * account-owned data untouched.
+ */
+export async function discardAnonymousLocalData(): Promise<void> {
+  if (readLocalOwnerMarker() !== ANONYMOUS_LOCAL_OWNER) return;
+  await clearLocalUserData();
 }

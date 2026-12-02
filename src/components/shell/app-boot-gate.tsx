@@ -6,8 +6,10 @@ import { useLoggerStore } from "@/stores/logger-store";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
 import {
+  countDeviceOnlyRecords,
   ensureLocalDataOwner,
   getLocalAccountOwner,
+  isAnonymousLocalDiary,
   startAnonymousLocalData,
 } from "@/lib/auth/data-owner";
 import type { SignedInAccount } from "@/stores/logger-store";
@@ -43,6 +45,8 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
   const [statusLabel, setStatusLabel] = useState(() =>
     isEnvLocalOnly() ? "Local-Only Mode" : "Checking Cloud Sync..."
   );
+  /** Records "Continue in Local-Only Mode" would delete, awaiting confirmation. */
+  const [localOnlyLoss, setLocalOnlyLoss] = useState<number | null>(null);
   const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const isMountedRef = useRef(true);
 
@@ -128,6 +132,10 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
           });
         }
       };
+
+      // A diary without an account owner only lives in Local-Only Mode: leaving
+      // that mode any other way must not attach (or silently wipe) it.
+      if (isAnonymousLocalDiary() && !isLocalOnlyMode()) setUserLocalOnly(true);
 
       // If Local-Only Mode is active (server env or user preference), skip /api/auth/sync-session
       if (isLocalOnlyMode()) {
@@ -224,17 +232,30 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
     }
   }, [revealLocalData]);
 
-  const handleContinueLocalOnly = useCallback(async () => {
+  const continueLocalOnly = useCallback(async (confirmedLoss: boolean) => {
     try {
+      // Records only on this device would be lost: explain and let the user cancel.
+      if (!confirmedLoss) {
+        const loss = await countDeviceOnlyRecords(null);
+        if (loss > 0) {
+          setLocalOnlyLoss(loss);
+          return;
+        }
+      }
       // Without sign-in, another account's diary must not be shown: start empty.
       await startAnonymousLocalData();
     } catch {
       return; // Stay locked rather than reveal data that could not be wiped.
     }
+    setLocalOnlyLoss(null);
     setUserLocalOnly(true);
     useLoggerStore.getState().setSyncAuthLocked(false);
     revealApp("Local-Only Mode");
   }, [revealApp]);
+
+  const handleContinueLocalOnly = useCallback(() => continueLocalOnly(false), [continueLocalOnly]);
+  const handleConfirmLocalOnlyLoss = useCallback(() => continueLocalOnly(true), [continueLocalOnly]);
+  const handleCancelLocalOnlyLoss = useCallback(() => setLocalOnlyLoss(null), []);
 
   const shouldRenderPage = phase === "revealing" || phase === "ready";
   const overlayVisible = phase !== "ready";
@@ -255,6 +276,9 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         mode={overlayMode}
         onUnlocked={handleUnlocked}
         onContinueLocalOnly={handleContinueLocalOnly}
+        localOnlyLoss={localOnlyLoss}
+        onConfirmLocalOnlyLoss={handleConfirmLocalOnlyLoss}
+        onCancelLocalOnlyLoss={handleCancelLocalOnlyLoss}
       />
       {shouldRenderPage ? (
         <div
