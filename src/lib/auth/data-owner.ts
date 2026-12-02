@@ -12,6 +12,13 @@ import {
  */
 export const DATA_OWNER_KEY = 'opencalory_data_owner';
 
+/**
+ * Owner marker for a local diary started without an account ("Continue in
+ * Local-Only Mode" on the sign-in gate). Never a real account id, so no
+ * account inherits it as legacy data.
+ */
+export const ANONYMOUS_LOCAL_OWNER = ':anonymous-local';
+
 const SYNC_STATE_KEYS = [MIGRATED_KEY, DIRTY_SYNC_KEY, PENDING_REPLACE_SYNC_KEY];
 
 export interface DataOwnerUser {
@@ -55,4 +62,25 @@ export async function ensureLocalDataOwner(user: DataOwnerUser): Promise<boolean
   if (!inheritsLegacyData) await clearLocalUserData();
   store?.setItem(DATA_OWNER_KEY, user.id);
   return !inheritsLegacyData;
+}
+
+/**
+ * The account id the local diary belongs to, or null when it belongs to no
+ * account (single-user era data, or an anonymous local diary). Data with an
+ * account owner may only be shown after the server confirms that account.
+ */
+export function getLocalAccountOwner(): string | null {
+  const owner = storage()?.getItem(DATA_OWNER_KEY) ?? null;
+  return owner === ANONYMOUS_LOCAL_OWNER ? null : owner;
+}
+
+/**
+ * Starts an empty local diary that belongs to no account. Another account's
+ * local data is wiped first (never pushed to the server); a diary without an
+ * account owner is kept.
+ */
+export async function startAnonymousLocalData(): Promise<void> {
+  if (getLocalAccountOwner() === null) return;
+  await clearLocalUserData();
+  storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
 }

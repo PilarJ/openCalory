@@ -5,7 +5,11 @@ import { BootSplashOverlay, type BootOverlayMode } from "./boot-splash-overlay";
 import { useLoggerStore } from "@/stores/logger-store";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
-import { ensureLocalDataOwner } from "@/lib/auth/data-owner";
+import {
+  ensureLocalDataOwner,
+  getLocalAccountOwner,
+  startAnonymousLocalData,
+} from "@/lib/auth/data-owner";
 import type { SignedInAccount } from "@/stores/logger-store";
 import {
   isEnvLocalOnly,
@@ -76,6 +80,29 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
     [prefersReducedMotion, scheduleTimer]
   );
 
+  /**
+   * Reveals the local workspace only when it belongs to no account or to the
+   * account the server just confirmed (`verifiedUserId`). Otherwise another
+   * account's diary would be shown, and synced, on a shared device: lock and
+   * ask for sign-in instead.
+   */
+  const revealLocalData = useCallback(
+    (confirmedLabel: string, verifiedUserId: string | null = null): boolean => {
+      const owner = getLocalAccountOwner();
+      if (owner === null || owner === verifiedUserId) {
+        revealApp(confirmedLabel);
+        return true;
+      }
+      const store = useLoggerStore.getState();
+      store.setAccountState(true, null);
+      store.setSyncAuthLocked(true);
+      setStatusLabel("Sign-in Required");
+      setPhase("locked");
+      return false;
+    },
+    [revealApp]
+  );
+
   useEffect(() => {
     isMountedRef.current = true;
     const timers = timersRef.current;
@@ -109,7 +136,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         useLoggerStore.getState().setSyncAuthLocked(false);
         await waitMinHold();
         if (!isMountedRef.current) return;
-        revealApp("Local-Only Mode");
+        revealLocalData("Local-Only Mode");
         return;
       }
 
@@ -117,7 +144,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         await waitMinHold();
         if (!isMountedRef.current) return;
-        revealApp("Offline · Local Mode");
+        revealLocalData("Offline · Local Mode");
         return;
       }
 
@@ -133,7 +160,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
           // Server error or unavailable -> allow local-first access
           await waitMinHold();
           if (!isMountedRef.current) return;
-          revealApp("Local Workspace Ready");
+          revealLocalData("Local Workspace Ready");
           return;
         }
 
@@ -160,15 +187,17 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         }
 
         useLoggerStore.getState().setSyncAuthLocked(false);
-        revealApp(
-          accountUser ? "Signed In" : data.authRequired ? "Cloud Sync Verified" : "Ready"
+        revealLocalData(
+          accountUser ? "Signed In" : data.authRequired ? "Cloud Sync Verified" : "Ready",
+          accountUser?.id ?? null
         );
       } catch {
         clearTimeout(timeoutId);
         await waitMinHold();
         if (!isMountedRef.current) return;
-        // Network unreachable / timeout -> offline-first local mode
-        revealApp("Offline · Local Mode");
+        // Network unreachable / timeout / owner switch failed -> offline-first
+        // local mode, but only for data that needs no account check.
+        revealLocalData("Offline · Local Mode");
       }
     }
 
@@ -182,17 +211,26 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
       }
       timers.length = 0;
     };
-  }, [bypassInTests, prefersReducedMotion, revealApp, scheduleTimer]);
+  }, [bypassInTests, prefersReducedMotion, revealLocalData, scheduleTimer]);
 
   const handleUnlocked = useCallback(() => {
+    // Account sign-in has already made the local data its own; a passphrase
+    // unlock verifies no account, so account-owned data stays locked.
+    const verifiedUserId = useLoggerStore.getState().accountUser?.id ?? null;
+    if (!revealLocalData("Cloud Sync Verified", verifiedUserId)) return;
     useLoggerStore.getState().setSyncAuthLocked(false);
     if (isCloudSyncEnabled()) {
       void syncWithCentralDb(db).catch(() => {});
     }
-    revealApp("Cloud Sync Verified");
-  }, [revealApp]);
+  }, [revealLocalData]);
 
-  const handleContinueLocalOnly = useCallback(() => {
+  const handleContinueLocalOnly = useCallback(async () => {
+    try {
+      // Without sign-in, another account's diary must not be shown: start empty.
+      await startAnonymousLocalData();
+    } catch {
+      return; // Stay locked rather than reveal data that could not be wiped.
+    }
     setUserLocalOnly(true);
     useLoggerStore.getState().setSyncAuthLocked(false);
     revealApp("Local-Only Mode");

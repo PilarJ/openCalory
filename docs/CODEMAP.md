@@ -22,6 +22,9 @@ CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on 
   `user_id` column; `LEGACY_OWNER_ID` (`''`) owns data while no account exists.
 - **Local owner:** `src/lib/auth/data-owner.ts` remembers which account the IndexedDB copy belongs to
   and wipes it (without syncing the wipe) when another account signs in or on sign-out.
+  `AppBootGate` shows (and syncs) a diary that belongs to an account only after the server confirms
+  that account; offline, on server errors or in Local-Only Mode it shows the sign-in gate, and
+  "Continue in Local-Only Mode" there starts an empty anonymous diary.
 
 ## Auth
 
