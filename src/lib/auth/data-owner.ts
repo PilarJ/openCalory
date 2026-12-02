@@ -3,6 +3,7 @@ import {
   DIRTY_SYNC_KEY,
   MIGRATED_KEY,
   PENDING_REPLACE_SYNC_KEY,
+  withoutCentralSync,
 } from '@/lib/db/cloud-sync';
 
 /**
@@ -28,9 +29,11 @@ function storage(): Storage | null {
 
 /** Wipes every local table and the sync bookkeeping of the previous owner. */
 export async function clearLocalUserData(): Promise<void> {
-  await db.transaction('rw', db.tables, async () => {
-    await Promise.all(db.tables.map((table) => table.clear()));
-  });
+  await withoutCentralSync(() =>
+    db.transaction('rw', db.tables, async () => {
+      await Promise.all(db.tables.map((table) => table.clear()));
+    })
+  );
   const store = storage();
   for (const key of [...SYNC_STATE_KEYS, DATA_OWNER_KEY]) store?.removeItem(key);
 }

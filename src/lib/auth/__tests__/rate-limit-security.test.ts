@@ -7,7 +7,10 @@ import {
   FIRST_ACCOUNT_KEY_RULE,
   LOGIN_FAILURE_RULE,
   LOGIN_GLOBAL_FAILURE_RULE,
+  MAX_BUCKETS,
+  recordAttempt,
   resetRateLimitsForTests,
+  retryAfterSeconds,
 } from '../rate-limit';
 
 const BASE = 'http://localhost';
@@ -154,6 +157,19 @@ describe('auth rate limiting hardening', () => {
       }
       // Even the right key is refused until the window passes.
       expect((await attempt(200, 'legacy-sync-passphrase')).status).toBe(429);
+    });
+  });
+
+  describe('bucket eviction', () => {
+    it('never evicts a locked bucket when the map is flooded with new keys', () => {
+      const victim = 'login:email:victim@example.com';
+      for (let i = 0; i < LOGIN_FAILURE_RULE.limit; i += 1) recordAttempt(victim, LOGIN_FAILURE_RULE);
+      expect(retryAfterSeconds(victim, LOGIN_FAILURE_RULE)).toBeGreaterThan(0);
+
+      for (let i = 0; i < MAX_BUCKETS + 10; i += 1) {
+        recordAttempt(`login:email:spray${i}@example.com`, LOGIN_FAILURE_RULE);
+      }
+      expect(retryAfterSeconds(victim, LOGIN_FAILURE_RULE)).toBeGreaterThan(0);
     });
   });
 });

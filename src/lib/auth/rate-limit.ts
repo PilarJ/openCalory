@@ -5,6 +5,7 @@
  */
 interface Bucket {
   count: number;
+  limit: number;
   resetAt: number;
 }
 
@@ -21,7 +22,7 @@ export const LOGIN_GLOBAL_FAILURE_RULE: RateLimitRule = { limit: 30, windowMs: 1
 export const FIRST_ACCOUNT_KEY_RULE: RateLimitRule = { limit: 5, windowMs: 15 * 60_000 };
 
 const buckets = new Map<string, Bucket>();
-const MAX_BUCKETS = 10_000;
+export const MAX_BUCKETS = 10_000;
 
 function activeBucket(key: string, now: number): Bucket | null {
   const bucket = buckets.get(key);
@@ -50,12 +51,19 @@ export function recordAttempt(key: string, rule: RateLimitRule, now = Date.now()
     for (const [k, b] of buckets) {
       if (b.resetAt <= now) buckets.delete(k);
     }
+    // Evict the oldest bucket that is not locked. Locked buckets are never
+    // evicted, otherwise flooding new keys would lift a lockout; they expire
+    // with their window, so the map can only outgrow the cap by locked keys.
     if (buckets.size >= MAX_BUCKETS) {
-      const oldestKey = buckets.keys().next().value;
-      if (oldestKey !== undefined) buckets.delete(oldestKey);
+      for (const [k, b] of buckets) {
+        if (b.count < b.limit) {
+          buckets.delete(k);
+          break;
+        }
+      }
     }
   }
-  buckets.set(key, { count: 1, resetAt: now + rule.windowMs });
+  buckets.set(key, { count: 1, limit: rule.limit, resetAt: now + rule.windowMs });
 }
 
 export interface LimitedKey {

@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/lib/db/opencalory-db';
 import {
   DIRTY_SYNC_KEY,
   MIGRATED_KEY,
   PENDING_REPLACE_SYNC_KEY,
+  setCloudSyncEnabledForTests,
 } from '@/lib/db/cloud-sync';
 import {
   clearLocalUserData,
@@ -79,5 +80,27 @@ describe('local data owner (shared device)', () => {
     await clearLocalUserData();
     expect(await db.foodLogs.count()).toBe(0);
     expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBeNull();
+  });
+
+  describe('with cloud sync enabled', () => {
+    afterEach(() => {
+      setCloudSyncEnabledForTests(false);
+      vi.unstubAllGlobals();
+    });
+
+    it('never pushes the local wipe to the server (it would erase the new account)', async () => {
+      await seedDiary('previous-owner');
+      window.localStorage.setItem(DATA_OWNER_KEY, admin.id);
+      const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      setCloudSyncEnabledForTests(true);
+
+      await ensureLocalDataOwner(userB);
+      await clearLocalUserData();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(await db.foodLogs.count()).toBe(0);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });
