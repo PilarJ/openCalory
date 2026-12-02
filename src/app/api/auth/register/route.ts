@@ -9,7 +9,15 @@ import {
   jsonResponse,
   readJsonObject,
 } from '@/lib/auth/account-route-helpers';
-import { clientAddress, recordAttempt, REGISTER_RULE, retryAfterSeconds } from '@/lib/auth/rate-limit';
+import {
+  clientAddress,
+  FIRST_ACCOUNT_KEY_RULE,
+  recordAttempt,
+  REGISTER_RULE,
+  releaseAttempt,
+  reserveAttempts,
+  retryAfterSeconds,
+} from '@/lib/auth/rate-limit';
 import { hasValidRequestOrigin } from '@/lib/auth/request-origin';
 import { setSessionCookie } from '@/lib/auth/session';
 import {
@@ -20,6 +28,8 @@ import {
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 
 export const dynamic = 'force-dynamic';
+
+const FIRST_ACCOUNT_KEY_LIMIT = 'register:first-account-key:global';
 
 export async function POST(request: Request) {
   const localOnlyError = requireNotServerLocalOnly();
@@ -45,9 +55,18 @@ export async function POST(request: Request) {
 
     // The first account takes over the existing single-user data. When that
     // data is protected by SYNC_ACCESS_KEY, only its holder may claim it.
+    // Guesses are counted globally (addresses may be forged) and before the check.
     if (!(await hasAccounts()) && isSyncAuthConfigured()) {
+      const keyRetryAfter = reserveAttempts([{ key: FIRST_ACCOUNT_KEY_LIMIT, rule: FIRST_ACCOUNT_KEY_RULE }]);
+      if (keyRetryAfter > 0) {
+        return jsonResponse({ ok: false, error: 'Too many attempts, try again later' }, 429, {
+          'Retry-After': String(keyRetryAfter),
+        });
+      }
       const key = typeof body.syncAccessKey === 'string' ? body.syncAccessKey : '';
-      if (!verifyPassphrase(key) && !isSyncRequestAuthenticated(request)) {
+      if (verifyPassphrase(key) || isSyncRequestAuthenticated(request)) {
+        releaseAttempt(FIRST_ACCOUNT_KEY_LIMIT);
+      } else {
         return jsonResponse(
           { ok: false, error: 'The sync passphrase is required to create the first account', syncKeyRequired: true },
           403
