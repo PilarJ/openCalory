@@ -46,14 +46,14 @@ export function DeviceDataLossConfirm({
         <button
           type="button"
           onClick={onCancel}
-          className="touch-target flex-1 py-2 px-3 rounded-full liquid-pill-glass text-xs font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="touch-target flex-1 py-2 px-3 rounded-full liquid-pill-glass text-xs font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           {cancelLabel}
         </button>
         <button
           type="button"
           onClick={onConfirm}
-          className="touch-target flex-1 py-2 px-3 rounded-full bg-foreground text-background text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="touch-target flex-1 py-2 px-3 rounded-full bg-foreground text-background text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
         >
           {confirmLabel}
         </button>

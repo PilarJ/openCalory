@@ -24,7 +24,14 @@ CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on 
   and wipes it (without syncing the wipe) when another account signs in or on sign-out.
   `AppBootGate` shows (and syncs) a diary that belongs to an account only after the server confirms
   that account; offline, on server errors or in Local-Only Mode it shows the sign-in gate, and
-  "Continue in Local-Only Mode" there starts an empty anonymous diary.
+  "Continue in Local-Only Mode" there starts an empty anonymous diary. If that would delete
+  unsynced account records (`countDeviceOnlyRecords`), `DeviceDataLossConfirm`
+  (`src/components/auth/device-data-loss-confirm.tsx`) explains it first and lets the user cancel.
+- **Anonymous diary:** the owner marker lives in `src/lib/auth/local-owner-marker.ts` (imported by
+  `cloud-sync.ts` without a cycle). An anonymous diary is never synced and never attached to an
+  account: `cloud-sync.ts` refuses to push or sync it, and `leaveLocalOnlyMode`
+  (`src/lib/config/local-only-client.ts`) only leaves Local-Only Mode after deleting it, with the
+  user's confirmation when it has records. Sign-in and registration ask the same confirmation.
 
 ## Auth
 
