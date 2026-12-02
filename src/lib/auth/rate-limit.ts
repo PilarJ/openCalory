@@ -94,6 +94,16 @@ export function resetRateLimitsForTests(): void {
 
 const TRUSTABLE_PROXY_HEADERS = ['cf-connecting-ip', 'x-real-ip', 'x-forwarded-for'];
 
+function trustedProxyHeader(): string | null {
+  const configured = process.env.TRUSTED_PROXY_IP_HEADER?.trim().toLowerCase() ?? '';
+  return TRUSTABLE_PROXY_HEADERS.includes(configured) ? configured : null;
+}
+
+/** True when a proxy in front of the app sets the client address header. */
+export function isClientAddressTrusted(): boolean {
+  return trustedProxyHeader() !== null;
+}
+
 /**
  * Client address for rate limiting.
  *
@@ -105,8 +115,7 @@ const TRUSTABLE_PROXY_HEADERS = ['cf-connecting-ip', 'x-real-ip', 'x-forwarded-f
  * header; the per-account and global limits are the backstop for that case.
  */
 export function clientAddress(request: Request): string {
-  const configured = process.env.TRUSTED_PROXY_IP_HEADER?.trim().toLowerCase() ?? '';
-  const header = TRUSTABLE_PROXY_HEADERS.includes(configured) ? configured : 'x-forwarded-for';
+  const header = trustedProxyHeader() ?? 'x-forwarded-for';
   // The nearest proxy appends the address it saw; earlier hops are client-controlled.
   const lastHop = request.headers.get(header)?.split(',').pop()?.trim();
   return lastHop || 'unknown';

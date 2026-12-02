@@ -7,6 +7,8 @@ import {
 import {
   clearAttempts,
   clientAddress,
+  isClientAddressTrusted,
+  type LimitedKey,
   LOGIN_FAILURE_RULE,
   LOGIN_GLOBAL_FAILURE_RULE,
   releaseAttempt,
@@ -33,16 +35,19 @@ export async function POST(request: Request) {
   }
 
   // Failures are limited per address and per account, so rotating either one
-  // alone does not lift the limit; the global cap covers forged addresses.
-  // The attempt is counted before the password check and given back on success.
+  // alone does not lift the limit. Without a trusted proxy the address can be
+  // forged, so a global cap backs it up (behind a trusted proxy that cap would
+  // only let one client lock everyone out). The attempt is counted before the
+  // password check and given back on success.
   const ipKey = `login:ip:${clientAddress(request)}`;
   const emailKey = `login:email:${email}`;
   const globalKey = 'login:global';
-  const retryAfter = reserveAttempts([
+  const limitedKeys: LimitedKey[] = [
     { key: ipKey, rule: LOGIN_FAILURE_RULE },
     { key: emailKey, rule: LOGIN_FAILURE_RULE },
-    { key: globalKey, rule: LOGIN_GLOBAL_FAILURE_RULE },
-  ]);
+  ];
+  if (!isClientAddressTrusted()) limitedKeys.push({ key: globalKey, rule: LOGIN_GLOBAL_FAILURE_RULE });
+  const retryAfter = reserveAttempts(limitedKeys);
   if (retryAfter > 0) {
     return jsonResponse({ ok: false, error: 'Too many failed attempts, try again later' }, 429, {
       'Retry-After': String(retryAfter),

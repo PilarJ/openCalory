@@ -117,6 +117,26 @@ describe('auth rate limiting hardening', () => {
     }, 60_000);
   });
 
+  it('does not apply the global cap behind a trusted proxy (no lockout of other clients)', async () => {
+    process.env.TRUSTED_PROXY_IP_HEADER = 'cf-connecting-ip';
+    await registerPost(
+      jsonRequest(
+        '/api/auth/register',
+        { email: 'a@example.com', password: 'correct-horse-battery' },
+        { 'cf-connecting-ip': '192.0.2.250' }
+      )
+    );
+    for (let i = 0; i <= LOGIN_GLOBAL_FAILURE_RULE.limit; i += 1) {
+      await login(`user${i}@example.com`, 'wrong-password-123', {
+        'cf-connecting-ip': `198.51.100.${i % 250}`,
+      });
+    }
+    const res = await login('a@example.com', 'correct-horse-battery', {
+      'cf-connecting-ip': '192.0.2.1',
+    });
+    expect(res.status).toBe(200);
+  }, 60_000);
+
   describe('first-account sync passphrase check', () => {
     it('is limited globally, across client addresses', async () => {
       process.env.SYNC_ACCESS_KEY = 'legacy-sync-passphrase';
