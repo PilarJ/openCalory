@@ -247,7 +247,7 @@ export function AccountCard() {
             </p>
             <button
               type="button"
-              className={BUTTON}
+              className={`${BUTTON} shrink-0 whitespace-nowrap`}
               onClick={() => void signOut()}
               disabled={isSigningOut}
             >
