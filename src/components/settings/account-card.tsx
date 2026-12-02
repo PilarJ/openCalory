@@ -204,14 +204,24 @@ export function AccountCard() {
   const [isSigningOut, setIsSigningOut] = useState(false);
   /** Unsynced records signing out would delete (awaiting confirmation). */
   const [pendingLoss, setPendingLoss] = useState<number | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const signOut = async (confirmedLoss: boolean) => {
     setIsSigningOut(true);
+    setSignOutError(null);
     // Push pending local changes first; they would be lost with the local copy.
     if (isCloudSyncEnabled()) await syncWithCentralDb(db).catch(() => {});
     // Still not on the server (offline, sync failed): explain and let the user cancel.
     if (!confirmedLoss) {
-      const records = await countDeviceOnlyRecords(null).catch(() => 0);
+      let records: number;
+      try {
+        records = await countDeviceOnlyRecords(null);
+      } catch {
+        // Unknown loss is not "no loss": keep the diary and stay signed in.
+        setSignOutError('Could not check this device for unsynced records. Nothing was deleted; please try again.');
+        setIsSigningOut(false);
+        return;
+      }
       if (records > 0) {
         setPendingLoss(records);
         setIsSigningOut(false);
@@ -270,6 +280,11 @@ export function AccountCard() {
           <p className="text-[11px] text-muted-foreground">
             Signing out removes this account&apos;s data from this device; it stays on the server.
           </p>
+          {signOutError && (
+            <p className="text-[11px] text-[var(--neutral-over)]" role="status">
+              {signOutError}
+            </p>
+          )}
           {pendingLoss !== null && (
             <DeviceDataLossConfirm
               records={pendingLoss}

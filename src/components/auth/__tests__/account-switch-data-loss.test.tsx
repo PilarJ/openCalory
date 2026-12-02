@@ -211,3 +211,50 @@ describe('AccountCard: signing out', () => {
     expect(await db.foodLogs.count()).toBe(0);
   });
 });
+
+/**
+ * Security review round 4 on PR #3: when the device-only record count itself
+ * fails, no path may treat it as "nothing to lose" and clear the diary.
+ */
+describe('device-only record count fails', () => {
+  function failDiaryCount() {
+    // countDiaryRecords() reads every diary table through db.table(name).count().
+      return vi.spyOn(db, 'table').mockImplementation(
+        () => ({ count: () => Promise.reject(new Error('IndexedDB unavailable')) }) as never
+      );
+  }
+
+  it('sign-out: shows an error and keeps the unsynced diary (no logout, no wipe)', async () => {
+    useLoggerStore.setState({ syncAuthLocked: false, accountsEnabled: true, accountUser: ownerA });
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    await seedDiary(ownerA.id, { synced: false });
+    const fetchMock = stubFetch(ownerA);
+    const count = failDiaryCount();
+    render(<AccountCard />);
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByText(/could not check this device/i)).toBeInTheDocument();
+    expect(calls(fetchMock, '/api/auth/logout')).toHaveLength(0);
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Sign out' })).not.toBeDisabled();
+    count.mockRestore();
+    await expectEntryKept(ownerA.id);
+    expect(window.localStorage.getItem(DIRTY_SYNC_KEY)).toBe('1');
+  });
+
+  it('sign-in as another account: shows an error and keeps the unsynced diary', async () => {
+    await seedDiary(ownerA.id, { synced: false });
+    stubFetch(userB);
+    const count = failDiaryCount();
+    const onAuthenticated = vi.fn();
+    render(<AccountAuthCard onAuthenticated={onAuthenticated} />);
+    fillAndSubmit('Sign in', userB.email);
+
+    expect(await screen.findByText('IndexedDB unavailable')).toBeInTheDocument();
+    expect(onAuthenticated).not.toHaveBeenCalled();
+    expect(useLoggerStore.getState().accountUser).toBeNull();
+    count.mockRestore();
+    await expectEntryKept(ownerA.id);
+  });
+});

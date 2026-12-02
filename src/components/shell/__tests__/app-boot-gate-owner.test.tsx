@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AppBootGate } from '../app-boot-gate';
 import { useLoggerStore } from '@/stores/logger-store';
 import { db } from '@/lib/db/opencalory-db';
@@ -297,5 +297,51 @@ describe('AppBootGate local data isolation (shared device)', () => {
     expect(await db.foodLogs.count()).toBe(1);
     expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ANONYMOUS_LOCAL_OWNER);
     expect(syncCalls(fetchMock)).toHaveLength(0);
+  });
+
+  /** Security review round 4: a failed device-only record count must never lead to a wipe. */
+  describe('device-only record count fails', () => {
+    function failDiaryCount() {
+      // countDiaryRecords() reads every diary table through db.table(name).count().
+      return vi.spyOn(db, 'table').mockImplementation(
+        () => ({ count: () => Promise.reject(new Error('IndexedDB unavailable')) }) as never
+      );
+    }
+
+    it('keeps the diary locked when the server confirms another account', async () => {
+      await seedDiaryOf(ownerA.id);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      const fetchMock = stubFetch(() =>
+        Promise.resolve(json({ authRequired: true, authenticated: true, accountsEnabled: true, user: userB }))
+      );
+      const count = failDiaryCount();
+      renderGate();
+      expect(await screen.findByText('Sign In Required', {}, { timeout: 3000 })).toBeInTheDocument();
+      expect(screen.queryByTestId('diary-page')).not.toBeInTheDocument();
+      expect(syncCalls(fetchMock)).toHaveLength(0);
+      count.mockRestore();
+      expect(await db.foodLogs.count()).toBe(1);
+      expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ownerA.id);
+    });
+
+    it('"Continue in Local-Only Mode" stays locked and keeps the diary', async () => {
+      await seedDiaryOf(ownerA.id);
+      window.localStorage.setItem(MIGRATED_KEY, '1');
+      window.localStorage.setItem(DIRTY_SYNC_KEY, '1');
+      stubFetch(() =>
+        Promise.resolve(json({ authRequired: true, authenticated: false, accountsEnabled: true, user: null }))
+      );
+      renderGate();
+      const continueButton = await screen.findByText('Continue in Local-Only Mode', {}, { timeout: 3000 });
+      const count = failDiaryCount();
+      fireEvent.click(continueButton);
+      await waitFor(() => expect(count).toHaveBeenCalled());
+      expect(screen.queryByTestId('diary-page')).not.toBeInTheDocument();
+      expect(isLocalOnlyMode()).toBe(false);
+      count.mockRestore();
+      expect(await db.foodLogs.count()).toBe(1);
+      expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ownerA.id);
+    });
   });
 });
