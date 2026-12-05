@@ -226,6 +226,9 @@ export async function deleteUser(admin: AccountUser, targetId: string): Promise<
     [
       { sql: 'DELETE FROM sessions WHERE user_id = ?', args: [targetId] },
       { sql: 'DELETE FROM api_tokens WHERE user_id = ?', args: [targetId] },
+      { sql: 'DELETE FROM oauth_tokens WHERE user_id = ?', args: [targetId] },
+      { sql: 'DELETE FROM oauth_codes WHERE user_id = ?', args: [targetId] },
+      { sql: 'DELETE FROM mcp_write_log WHERE user_id = ?', args: [targetId] },
     ],
     'write'
   );

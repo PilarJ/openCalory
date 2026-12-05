@@ -243,6 +243,14 @@ export async function searchServerCatalog(
   return ranked.map((row) => catalogRowToFoodItem(row));
 }
 
+export async function lookupServerCatalogFoodById(id: string): Promise<FoodItem | null> {
+  if (!id || typeof id !== 'string') return null;
+  const client = await getCatalogClient();
+  if (!client) return null;
+  const res = await client.execute({ sql: 'SELECT * FROM foods WHERE id = ? LIMIT 1', args: [id] });
+  return res.rows.length > 0 ? catalogRowToFoodItem(toCatalogFoodRow(res.rows[0])) : null;
+}
+
 export async function lookupServerCatalogBarcode(barcode: string): Promise<FoodItem | null> {
   if (!barcode || typeof barcode !== 'string') return null;
   const normalized = normalizeBarcode(barcode);

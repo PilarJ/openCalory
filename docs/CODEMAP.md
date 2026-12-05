@@ -55,6 +55,7 @@ CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on 
 | `admin/users` | Admin: list, block, delete users |
 | `db/sync` | Pull / push / mutate the signed-in owner's tables |
 | `weight/latest`, `weight/import` | Apple Health shortcut (Bearer token) |
+| `mcp` | MCP server, Streamable HTTP, stateless (Bearer: OAuth token or personal `mcp` API token) |
 | `ai/*` | AI proxies (any authenticated request) |
 
 ## Client auth UI
@@ -64,3 +65,14 @@ CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on 
 - `src/components/auth/sync-unlock-modal.tsx` — passphrase form, or `AccountAuthCard` once accounts exist.
 - `src/components/auth/account-auth-card.tsx` — sign in / register.
 - `src/components/settings/account-card.tsx` — account status, sign-out, API tokens, admin users.
+
+## MCP server and OAuth
+
+- `src/app/api/mcp/route.ts` — endpoint; builds one `McpServer` per request for the authenticated user.
+- `src/lib/mcp/server.ts` (tool registration) → `tools.ts` (handlers on the per-user server tables; writes
+  go through `applyTableMutation`, so conflicts follow the sync rules: an entry deleted elsewhere is
+  "not found", never resurrected) → `write-log.ts` (`mcp_write_log`).
+- `src/lib/mcp/auth.ts` — Bearer → user: OAuth access token or personal `mcp` API token (`accounts.ts`).
+- OAuth 2.1 (PKCE S256, public clients): `src/lib/mcp/oauth-store.ts` (clients, codes, tokens),
+  routes `src/app/{register,authorize,token}/route.ts` and `src/app/.well-known/oauth-*`.
+- Tests: `src/lib/mcp/__tests__/mcp.test.ts` (tools, cross-user isolation, conflicts, OAuth flow).

@@ -480,6 +480,32 @@ describe('EditLogEntryDrawer & Notes Display', () => {
     expect(restored?.note).toBe('Air fried');
   });
 
+  it('stamps updatedAt on save and on undo so an edit of an MCP-created entry beats the server copy', async () => {
+    const entry = {
+      ...makeEntry({ id: 'e-mcp', calories: 100, protein: 5, carbs: 10, fat: 2, fiber: 1 }),
+      updatedAt: Date.now() + 60_000,
+    };
+    await db.foodLogs.put(entry);
+
+    render(<EditLogEntryDrawer entry={entry} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/note/i), { target: { value: 'edited offline' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+
+    await waitFor(async () => {
+      expect((await db.foodLogs.get('e-mcp'))?.note).toBe('edited offline');
+    });
+    const saved = await db.foodLogs.get('e-mcp');
+    expect(saved?.updatedAt).toBeGreaterThan(entry.updatedAt);
+
+    const toast = useLoggerStore.getState().undoToast;
+    await act(async () => {
+      await toast?.onUndo();
+    });
+    const restored = await db.foodLogs.get('e-mcp');
+    expect(restored?.note).toBeUndefined();
+    expect(restored?.updatedAt).toBeGreaterThanOrEqual(saved?.updatedAt ?? Infinity);
+  });
+
   it('resets local form state when switching entry prop and closes on Escape', () => {
     const onClose = vi.fn();
     const entryA = makeEntry({ id: 'a', name: 'Entry A', amount: 100, note: 'Note A' });
