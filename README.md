@@ -149,6 +149,17 @@ tools/
 
 ---
 
+## This fork vs. upstream
+
+This fork ([PilarJ/openCalory](https://github.com/PilarJ/openCalory)) tracks [NathanP278/openCalory](https://github.com/NathanP278/openCalory) and adds its own changes (user accounts, MCP server) that upstream is unlikely to accept.
+
+**Upstream sync** (`.github/workflows/upstream-sync.yml`): every Monday and on demand (Actions → *Upstream sync* → *Run workflow*) it fetches upstream `main`. If there are new commits, it pushes `sync/upstream-YYYY-MM-DD` and opens a PR `sync: upstream YYYY-MM-DD` into `main`; with no new commits nothing happens. It never pushes to `main`.
+
+- Clean merge: the branch is a merge commit of `main` + upstream.
+- Conflict: the PR is still opened, lists the conflicting files in its description and gets the `agent-ready` label. The branch then points at the upstream tip (no conflict markers are committed); resolve by merging `origin/main` into it.
+- Requires *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*. PRs created with `GITHUB_TOKEN` do not trigger other workflows; push an empty commit or close/reopen the PR to start checks.
+- Logic lives in `scripts/upstream-sync.sh`; test it with `bash scripts/upstream-sync.test.sh`.
+
 ## Self-Hosting Guide
 
 You can self-host openCalory in three ways: **Node.js**, **Docker Compose**, or **Vercel + Turso**.
