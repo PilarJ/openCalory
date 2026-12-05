@@ -493,6 +493,43 @@ describe('PR #15 review findings', () => {
     expect((await pullTables(a.cookie)).foodLogs[0].amount).toBe(5);
   });
 
+  // ---- Merge reads and writes in one transaction: a concurrent MCP edit is never lost ----
+  it('keeps a committed MCP edit when it lands between the merge read and the merge write', async () => {
+    const a = await createUser('a@example.com');
+    const entry = (await callTool(a.token, 'add_food_entry', { date: '2026-12-03', amount: 1, custom })).data;
+    const stale = (await pullTables(a.cookie)).foodLogs[0];
+
+    // Land an MCP edit right after the merge has read the tombstones. If the
+    // merge reads through the shared client (separate read and write), the edit
+    // commits in between and the merge then overwrites it. Reads inside the
+    // merge's own write transaction bypass this hook, so the edit simply runs
+    // before or after the merge and is never lost.
+    const client = getLibsqlClient();
+    let edit: Promise<unknown> | null = null;
+    const fire = () => {
+      if (!edit) edit = callTool(a.token, 'update_food_entry', { id: entry.id, amount: 7 });
+    };
+    const originalExecute = client.execute.bind(client);
+    client.execute = (async (...args: Parameters<typeof client.execute>) => {
+      const result = await originalExecute(...args);
+      const stmt = args[0] as string | { sql: string };
+      if ((typeof stmt === 'string' ? stmt : stmt.sql).includes('FROM tombstones')) {
+        fire();
+        await edit;
+      }
+      return result;
+    }) as typeof client.execute;
+
+    try {
+      await syncPost(json('/api/db/sync', { action: 'sync', mode: 'merge', tables: { foodLogs: [stale] } }, { cookie: a.cookie }));
+      fire();
+      await edit;
+    } finally {
+      client.execute = originalExecute;
+    }
+    expect((await pullTables(a.cookie)).foodLogs[0].amount).toBe(7);
+  });
+
   // ---- Diary change and audit row are one transaction (all four write tools) ----
   it('does not change the diary when the audit row cannot be written', async () => {
     const a = await createUser('a@example.com');

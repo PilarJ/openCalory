@@ -652,10 +652,11 @@ function parseJsonRows<T>(
 }
 
 export async function getAllCentralTables(
-  ownerId: string
+  ownerId: string,
+  executor?: Pick<Client, 'execute'>
 ): Promise<AllCentralTablesResult> {
   await ensureServerSchema();
-  const client = getLibsqlClient();
+  const client = executor ?? getLibsqlClient();
   const cutoff = Date.now() - TOMBSTONE_RETENTION_MS;
 
   const [
@@ -1059,119 +1060,133 @@ export async function syncCentralTables(
       stmts.push(buildTombstoneUpsertStatement(ownerId, tomb));
     }
   } else {
-    const existing = await getAllCentralTables(ownerId);
-    const mergedTombstones = new Map<string, SyncTombstone>();
+    // Read current rows and write the merge in ONE write transaction, so a
+    // concurrent MCP edit cannot slip in between version check and write.
+    const tx = await client.transaction('write');
+    try {
+      const existing = await getAllCentralTables(ownerId, tx);
+      const mergedTombstones = new Map<string, SyncTombstone>();
 
-    for (const tomb of existing.tables.tombstones) {
-      if (tomb.deletedAt < cutoff) continue;
-      const key = `${tomb.tableName}:${tomb.recordId}`;
-      const prev = mergedTombstones.get(key);
-      if (!prev || tomb.deletedAt > prev.deletedAt) {
-        mergedTombstones.set(key, { ...tomb, id: key });
-      }
-    }
-    for (const tomb of tables.tombstones) {
-      if (tomb.deletedAt < cutoff) continue;
-      const key = `${tomb.tableName}:${tomb.recordId}`;
-      const prev = mergedTombstones.get(key);
-      if (!prev || tomb.deletedAt > prev.deletedAt) {
-        mergedTombstones.set(key, { ...tomb, id: key });
-      }
-    }
-
-    const survivingFoodLogTs = new Map<string, number>();
-    const survivingUpdatedAt: Record<
-      'userGoals' | 'weightLogs' | 'foodsCache',
-      Map<string, number>
-    > = {
-      userGoals: new Map(),
-      weightLogs: new Map(),
-      foodsCache: new Map(),
-    };
-
-    for (const tableName of DATA_TABLE_NAMES) {
-      const sqlTable = SQL_TABLE_MAP[tableName];
-      for (const existingRow of existing.tables[tableName]) {
-        const key = `${tableName}:${existingRow.id}`;
-        const tomb = mergedTombstones.get(key);
-        const rowTs = getRecordTimestamp(existingRow);
-
-        if (tomb && rowTs < tomb.deletedAt) {
-          stmts.push({
-            sql: `DELETE FROM ${sqlTable} WHERE user_id = ? AND id = ?`,
-            args: [ownerId, existingRow.id],
-          });
-          continue;
-        }
-
-        if (tomb && rowTs >= tomb.deletedAt) {
-          mergedTombstones.delete(key);
-        }
-
-        if (tableName === 'foodLogs') {
-          survivingFoodLogTs.set(existingRow.id, rowTs);
-        }
-
-        if (
-          tableName === 'userGoals' ||
-          tableName === 'weightLogs' ||
-          tableName === 'foodsCache'
-        ) {
-          survivingUpdatedAt[tableName].set(
-            existingRow.id,
-            (existingRow as { updatedAt: number }).updatedAt
-          );
+      for (const tomb of existing.tables.tombstones) {
+        if (tomb.deletedAt < cutoff) continue;
+        const key = `${tomb.tableName}:${tomb.recordId}`;
+        const prev = mergedTombstones.get(key);
+        if (!prev || tomb.deletedAt > prev.deletedAt) {
+          mergedTombstones.set(key, { ...tomb, id: key });
         }
       }
-    }
-
-    for (const tableName of DATA_TABLE_NAMES) {
-      for (const incomingRow of tables[tableName]) {
-        const key = `${tableName}:${incomingRow.id}`;
-        const tomb = mergedTombstones.get(key);
-        const rowTs = getRecordTimestamp(incomingRow);
-
-        if (tomb && rowTs < tomb.deletedAt) {
-          continue;
+      for (const tomb of tables.tombstones) {
+        if (tomb.deletedAt < cutoff) continue;
+        const key = `${tomb.tableName}:${tomb.recordId}`;
+        const prev = mergedTombstones.get(key);
+        if (!prev || tomb.deletedAt > prev.deletedAt) {
+          mergedTombstones.set(key, { ...tomb, id: key });
         }
-        if (tomb && rowTs >= tomb.deletedAt) {
-          mergedTombstones.delete(key);
-        }
+      }
 
-        if (tableName === 'foodLogs') {
-          // Legacy rows without updatedAt are versioned by createdAt; an older copy never wins.
-          const existingTs = survivingFoodLogTs.get(incomingRow.id);
-          if (existingTs !== undefined && rowTs < existingTs) {
+      const survivingFoodLogTs = new Map<string, number>();
+      const survivingUpdatedAt: Record<
+        'userGoals' | 'weightLogs' | 'foodsCache',
+        Map<string, number>
+      > = {
+        userGoals: new Map(),
+        weightLogs: new Map(),
+        foodsCache: new Map(),
+      };
+
+      for (const tableName of DATA_TABLE_NAMES) {
+        const sqlTable = SQL_TABLE_MAP[tableName];
+        for (const existingRow of existing.tables[tableName]) {
+          const key = `${tableName}:${existingRow.id}`;
+          const tomb = mergedTombstones.get(key);
+          const rowTs = getRecordTimestamp(existingRow);
+
+          if (tomb && rowTs < tomb.deletedAt) {
+            stmts.push({
+              sql: `DELETE FROM ${sqlTable} WHERE user_id = ? AND id = ?`,
+              args: [ownerId, existingRow.id],
+            });
             continue;
           }
-          survivingFoodLogTs.set(incomingRow.id, rowTs);
-        } else if (tableName === 'userGoals') {
-          const existingTs = survivingUpdatedAt.userGoals.get(incomingRow.id);
-          const incomingTs = (incomingRow as UserGoals).updatedAt;
-          if (existingTs !== undefined && incomingTs <= existingTs) {
-            continue;
+
+          if (tomb && rowTs >= tomb.deletedAt) {
+            mergedTombstones.delete(key);
           }
-          survivingUpdatedAt.userGoals.set(incomingRow.id, incomingTs);
-        } else if (tableName === 'weightLogs' || tableName === 'foodsCache') {
-          const existingTs = survivingUpdatedAt[tableName].get(incomingRow.id);
-          const incomingTs = (incomingRow as { updatedAt: number }).updatedAt;
-          if (existingTs !== undefined && incomingTs < existingTs) {
-            continue;
+
+          if (tableName === 'foodLogs') {
+            survivingFoodLogTs.set(existingRow.id, rowTs);
           }
-          survivingUpdatedAt[tableName].set(incomingRow.id, incomingTs);
+
+          if (
+            tableName === 'userGoals' ||
+            tableName === 'weightLogs' ||
+            tableName === 'foodsCache'
+          ) {
+            survivingUpdatedAt[tableName].set(
+              existingRow.id,
+              (existingRow as { updatedAt: number }).updatedAt
+            );
+          }
         }
-
-        stmts.push(buildPreparedPut(ownerId, tableName, incomingRow).stmt);
       }
-    }
 
-    stmts.push({
-      sql: 'DELETE FROM tombstones WHERE user_id = ?',
-      args: [ownerId],
-    });
-    for (const tomb of mergedTombstones.values()) {
-      stmts.push(buildTombstoneUpsertStatement(ownerId, tomb));
+      for (const tableName of DATA_TABLE_NAMES) {
+        for (const incomingRow of tables[tableName]) {
+          const key = `${tableName}:${incomingRow.id}`;
+          const tomb = mergedTombstones.get(key);
+          const rowTs = getRecordTimestamp(incomingRow);
+
+          if (tomb && rowTs < tomb.deletedAt) {
+            continue;
+          }
+          if (tomb && rowTs >= tomb.deletedAt) {
+            mergedTombstones.delete(key);
+          }
+
+          if (tableName === 'foodLogs') {
+            // Legacy rows without updatedAt are versioned by createdAt; an older copy never wins.
+            const existingTs = survivingFoodLogTs.get(incomingRow.id);
+            if (existingTs !== undefined && rowTs < existingTs) {
+              continue;
+            }
+            survivingFoodLogTs.set(incomingRow.id, rowTs);
+          } else if (tableName === 'userGoals') {
+            const existingTs = survivingUpdatedAt.userGoals.get(incomingRow.id);
+            const incomingTs = (incomingRow as UserGoals).updatedAt;
+            if (existingTs !== undefined && incomingTs <= existingTs) {
+              continue;
+            }
+            survivingUpdatedAt.userGoals.set(incomingRow.id, incomingTs);
+          } else if (tableName === 'weightLogs' || tableName === 'foodsCache') {
+            const existingTs = survivingUpdatedAt[tableName].get(incomingRow.id);
+            const incomingTs = (incomingRow as { updatedAt: number }).updatedAt;
+            if (existingTs !== undefined && incomingTs < existingTs) {
+              continue;
+            }
+            survivingUpdatedAt[tableName].set(incomingRow.id, incomingTs);
+          }
+
+          stmts.push(buildPreparedPut(ownerId, tableName, incomingRow).stmt);
+        }
+      }
+
+      stmts.push({
+        sql: 'DELETE FROM tombstones WHERE user_id = ?',
+        args: [ownerId],
+      });
+      for (const tomb of mergedTombstones.values()) {
+        stmts.push(buildTombstoneUpsertStatement(ownerId, tomb));
+      }
+  
+      if (stmts.length > 0) await tx.batch(stmts);
+      await tx.commit();
+    } catch (error) {
+      await tx.rollback();
+      throw error;
+    } finally {
+      tx.close();
     }
+    return getAllCentralTables(ownerId);
   }
 
   if (stmts.length > 0) {
