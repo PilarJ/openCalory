@@ -5,17 +5,25 @@ import {
   UserGoalsSchema,
   WeightLogEntrySchema,
 } from '@/lib/db/backup';
-import { applyTableMutation, ensureServerSchema, getLibsqlClient } from '@/lib/db/server-db';
+import {
+  applyTableMutation,
+  ensureServerSchema,
+  getLibsqlClient,
+  updateFoodLogIfUnchanged,
+} from '@/lib/db/server-db';
 import { lookupServerCatalogFoodById, searchServerCatalog } from '@/lib/foods/server-catalog';
 import type { FoodLogEntry, Micronutrients } from '@/types/nutrition';
-import { logMcpWrite, type McpPrincipal } from './write-log';
+import { announceMcpWrite, mcpWriteStatement, type McpPrincipal } from './write-log';
 
 export class McpToolError extends Error {}
 
 export const DateSchema = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD')
-  .refine((value) => !Number.isNaN(Date.parse(`${value}T00:00:00Z`)), 'Not a real date');
+  .refine(
+    (value) => new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value,
+    'Not a real date'
+  );
 
 const MAX_RANGE_DAYS = 92;
 const round1 = (value: number): number => Math.round(value * 10) / 10;
@@ -38,14 +46,19 @@ function scaleSnapshot(
   };
 }
 
-async function loadFoodLog(ownerId: string, id: string): Promise<FoodLogEntry | null> {
+async function loadFoodLog(
+  ownerId: string,
+  id: string
+): Promise<{ raw: string; entry: FoodLogEntry } | null> {
   await ensureServerSchema();
   const res = await getLibsqlClient().execute({
     sql: 'SELECT data FROM food_logs WHERE user_id = ? AND id = ?',
     args: [ownerId, id],
   });
   const raw = (res.rows[0] as Record<string, unknown> | undefined)?.data;
-  return typeof raw === 'string' ? FoodLogEntrySchema.parse(JSON.parse(raw)) : null;
+  return typeof raw === 'string'
+    ? { raw, entry: FoodLogEntrySchema.parse(JSON.parse(raw)) }
+    : null;
 }
 
 // ---------- reads ----------
@@ -209,8 +222,12 @@ export async function addFoodEntry(principal: McpPrincipal, input: AddFoodEntryI
     };
   }
   const parsed = FoodLogEntrySchema.parse(entry);
-  await applyTableMutation(principal.userId, { table: 'foodLogs', op: 'put', values: [parsed] });
-  await logMcpWrite(principal, 'add_food_entry', { id: parsed.id, date: parsed.date });
+  await applyTableMutation(
+    principal.userId,
+    { table: 'foodLogs', op: 'put', values: [parsed] },
+    [mcpWriteStatement(principal, 'add_food_entry', { id: parsed.id, date: parsed.date })]
+  );
+  announceMcpWrite(principal, 'add_food_entry');
   return parsed;
 }
 
@@ -229,8 +246,9 @@ export type UpdateFoodEntryInput = z.infer<typeof UpdateFoodEntrySchema>;
  * as not found instead of being resurrected by a put.
  */
 export async function updateFoodEntry(principal: McpPrincipal, input: UpdateFoodEntryInput) {
-  const existing = await loadFoodLog(principal.userId, input.id);
-  if (!existing) throw new McpToolError('Entry not found (it may have been deleted)');
+  const loaded = await loadFoodLog(principal.userId, input.id);
+  if (!loaded) throw new McpToolError('Entry not found (it may have been deleted)');
+  const { raw, entry: existing } = loaded;
   const factor = input.amount !== undefined ? input.amount / existing.amount : 1;
   const updated = FoodLogEntrySchema.parse({
     ...existing,
@@ -239,22 +257,35 @@ export async function updateFoodEntry(principal: McpPrincipal, input: UpdateFood
     note: input.note ?? existing.note,
     amount: input.amount ?? existing.amount,
     nutritionSnapshot: scaleSnapshot(existing.nutritionSnapshot, factor),
+    // Strictly newer than the stored version, so a stale browser copy cannot overwrite it in sync.
+    updatedAt: Math.max(Date.now(), (existing.updatedAt ?? existing.createdAt) + 1),
   });
-  await applyTableMutation(principal.userId, { table: 'foodLogs', op: 'put', values: [updated] });
-  await logMcpWrite(principal, 'update_food_entry', { id: updated.id });
+  // Compare-and-set: fails (and rolls back, audit row included) if the row changed or vanished since the read.
+  const written = await updateFoodLogIfUnchanged(principal.userId, raw, updated, [
+    mcpWriteStatement(principal, 'update_food_entry', { id: updated.id }),
+  ]);
+  if (!written) {
+    throw new McpToolError('Entry changed or was deleted meanwhile; reload it and retry');
+  }
+  announceMcpWrite(principal, 'update_food_entry');
   return updated;
 }
 
 export async function deleteFoodEntry(principal: McpPrincipal, id: string) {
   const existing = await loadFoodLog(principal.userId, id);
   if (!existing) throw new McpToolError('Entry not found (it may have been deleted)');
-  await applyTableMutation(principal.userId, {
-    table: 'foodLogs',
-    op: 'delete',
-    keys: [id],
-    deletedAt: Date.now(),
-  });
-  await logMcpWrite(principal, 'delete_food_entry', { id });
+  await applyTableMutation(
+    principal.userId,
+    {
+      table: 'foodLogs',
+      op: 'delete',
+      keys: [id],
+      // Strictly newer than the record, so a same-millisecond stale copy cannot revive it in sync.
+      deletedAt: Math.max(Date.now(), (existing.entry.updatedAt ?? existing.entry.createdAt) + 1),
+    },
+    [mcpWriteStatement(principal, 'delete_food_entry', { id })]
+  );
+  announceMcpWrite(principal, 'delete_food_entry');
   return { id, deleted: true };
 }
 
@@ -276,7 +307,11 @@ export async function addWeight(principal: McpPrincipal, input: z.infer<typeof A
     createdAt: now,
     updatedAt: now,
   });
-  await applyTableMutation(principal.userId, { table: 'weightLogs', op: 'put', values: [entry] });
-  await logMcpWrite(principal, 'add_weight', { id: entry.id, date: entry.date });
+  await applyTableMutation(
+    principal.userId,
+    { table: 'weightLogs', op: 'put', values: [entry] },
+    [mcpWriteStatement(principal, 'add_weight', { id: entry.id, date: entry.date })]
+  );
+  announceMcpWrite(principal, 'add_weight');
   return entry;
 }

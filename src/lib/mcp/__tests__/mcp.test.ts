@@ -9,7 +9,7 @@ import { GET as resourceGet } from '@/app/.well-known/oauth-protected-resource/[
 import { GET as syncGet, POST as syncPost } from '@/app/api/db/sync/route';
 import { POST as registerPost } from '@/app/api/auth/register/route';
 import { POST as tokensPost } from '@/app/api/account/tokens/route';
-import { getLibsqlClient, resetServerDbForTests } from '@/lib/db/server-db';
+import { getLibsqlClient, resetServerDbForTests, updateFoodLogIfUnchanged } from '@/lib/db/server-db';
 import { resetRateLimitsForTests } from '@/lib/auth/rate-limit';
 
 const BASE = 'http://localhost';
@@ -397,5 +397,186 @@ describe('OAuth registration hardening', () => {
     await registerClientPost(json('/register', { redirect_uris: ['https://cb.example.org/y'] }));
     const left = await getLibsqlClient().execute('SELECT COUNT(*) AS n FROM oauth_clients');
     expect(Number(left.rows[0].n)).toBe(1);
+  });
+});
+
+describe('PR #15 review findings', () => {
+  const enc = (params: Record<string, string>) => new URLSearchParams(params);
+  const formPost = (path: string, params: Record<string, string>) =>
+    new Request(`${BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: enc(params),
+    });
+
+  beforeEach(() => {
+    delete process.env.LOCAL_ONLY;
+    delete process.env.NEXT_PUBLIC_LOCAL_ONLY;
+    delete process.env.OPENCALORY_PUBLIC_ORIGIN;
+    resetServerDbForTests();
+    resetRateLimitsForTests();
+  });
+
+  async function oauthCode(resource?: string) {
+    const client = await (
+      await registerClientPost(json('/register', { client_name: 'C', redirect_uris: [REDIRECT] }))
+    ).json();
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const params: Record<string, string> = {
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: REDIRECT,
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      email: 'a@example.com',
+      password: PASSWORD,
+    };
+    if (resource) params.resource = resource;
+    const res = await authorizePost(formPost('/authorize', params));
+    return { res, client, verifier, location: new URL(res.headers.get('location') ?? BASE) };
+  }
+
+  // ---- Local-Only: every MCP/OAuth entry point is disabled (whole class of routes) ----
+  it('serves no MCP or OAuth route in Local-Only mode, even with valid accounts and tokens', async () => {
+    const a = await createUser('a@example.com');
+    process.env.LOCAL_ONLY = 'true';
+    expect((await rpc(a.token, 'tools/list')).res.status).toBe(403);
+    expect((await mcpGet(new Request(`${BASE}/api/mcp`, { headers: { Authorization: `Bearer ${a.token}` } }))).status).toBe(403);
+    expect((await registerClientPost(json('/register', { redirect_uris: [REDIRECT] }))).status).toBe(403);
+    const authQuery = new URLSearchParams({ response_type: 'code', client_id: 'x', redirect_uri: REDIRECT });
+    expect((await authorizeGet(new Request(`${BASE}/authorize?${authQuery}`))).status).toBe(403);
+    expect((await authorizePost(formPost('/authorize', { email: 'a@example.com', password: PASSWORD }))).status).toBe(403);
+    expect((await tokenPost(formPost('/token', { grant_type: 'refresh_token' }))).status).toBe(403);
+    const rows = await getLibsqlClient().execute('SELECT COUNT(*) AS n FROM oauth_clients');
+    expect(Number(rows.rows[0].n)).toBe(0);
+  });
+
+  // ---- Compare-and-set edit never resurrects or clobbers ----
+  it('updateFoodLogIfUnchanged changes nothing when the row was deleted or edited meanwhile', async () => {
+    const a = await createUser('a@example.com');
+    const entry = (await callTool(a.token, 'add_food_entry', { date: '2026-12-03', amount: 1, custom })).data;
+    const client = getLibsqlClient();
+    const stored = String((await client.execute('SELECT data FROM food_logs')).rows[0].data);
+    const audit = [{ sql: "INSERT INTO mcp_write_log VALUES ('x','u',1,'c','t','{}')", args: [] }];
+    const userId = String((await client.execute('SELECT user_id FROM food_logs')).rows[0].user_id);
+
+    // Edited by someone else meanwhile -> conflict, no write, no audit row.
+    await client.execute({ sql: 'UPDATE food_logs SET data = ?', args: [stored.replace('"amount":1', '"amount":2')] });
+    expect(await updateFoodLogIfUnchanged(userId, stored, { ...entry, amount: 9 }, audit)).toBe(false);
+    expect(String((await client.execute('SELECT data FROM food_logs')).rows[0].data)).toContain('"amount":2');
+
+    // Deleted meanwhile -> not recreated, tombstone untouched.
+    await callTool(a.token, 'delete_food_entry', { id: entry.id });
+    expect(await updateFoodLogIfUnchanged(userId, stored, { ...entry, amount: 9 }, audit)).toBe(false);
+    expect((await client.execute('SELECT COUNT(*) AS n FROM food_logs')).rows[0].n).toBe(0);
+    expect((await client.execute('SELECT COUNT(*) AS n FROM tombstones')).rows[0].n).toBe(1);
+    expect((await client.execute("SELECT COUNT(*) AS n FROM mcp_write_log WHERE id = 'x'")).rows[0].n).toBe(0);
+  });
+
+  // ---- Sync merge never lets an older food log copy overwrite a newer one ----
+  it('keeps an MCP edit when a stale browser copy (with or without updatedAt) is merged', async () => {
+    const a = await createUser('a@example.com');
+    const entry = (await callTool(a.token, 'add_food_entry', { date: '2026-12-03', amount: 1, custom })).data;
+    await callTool(a.token, 'update_food_entry', { id: entry.id, amount: 3 });
+
+    const legacyCopy: Record<string, unknown> = { ...entry };
+    delete legacyCopy.updatedAt;
+    for (const stale of [entry, legacyCopy, { ...entry, updatedAt: entry.createdAt }]) {
+      await syncPost(json('/api/db/sync', { action: 'sync', mode: 'merge', tables: { foodLogs: [stale] } }, { cookie: a.cookie }));
+      const [kept] = (await pullTables(a.cookie)).foodLogs;
+      expect(kept.amount).toBe(3);
+    }
+    // A genuinely newer browser version still wins.
+    const newer = { ...entry, amount: 5, updatedAt: Date.now() + 60_000 };
+    await syncPost(json('/api/db/sync', { action: 'sync', mode: 'merge', tables: { foodLogs: [newer] } }, { cookie: a.cookie }));
+    expect((await pullTables(a.cookie)).foodLogs[0].amount).toBe(5);
+  });
+
+  // ---- Diary change and audit row are one transaction (all four write tools) ----
+  it('does not change the diary when the audit row cannot be written', async () => {
+    const a = await createUser('a@example.com');
+    const entry = (await callTool(a.token, 'add_food_entry', { date: '2026-12-03', amount: 1, custom })).data;
+    const client = getLibsqlClient();
+    await client.execute(
+      "CREATE TRIGGER fail_audit BEFORE INSERT ON mcp_write_log BEGIN SELECT RAISE(ABORT, 'audit down'); END"
+    );
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['add_food_entry', { date: '2026-12-04', amount: 1, custom }],
+      ['update_food_entry', { id: entry.id, amount: 7 }],
+      ['delete_food_entry', { id: entry.id }],
+      ['add_weight', { weightKg: 80, date: '2026-12-04' }],
+    ];
+    for (const [name, args] of calls) {
+      expect((await callTool(a.token, name, args)).isError).toBe(true);
+    }
+    const foods = await client.execute('SELECT data FROM food_logs');
+    expect(foods.rows).toHaveLength(1);
+    expect(String(foods.rows[0].data)).toContain('"amount":1');
+    expect((await client.execute('SELECT COUNT(*) AS n FROM weight_logs')).rows[0].n).toBe(0);
+    expect((await client.execute('SELECT COUNT(*) AS n FROM tombstones')).rows[0].n).toBe(0);
+  });
+
+  // ---- OAuth resource binding (authorize, code exchange, refresh, resource server) ----
+  it('binds grants to the canonical resource and rejects mismatches everywhere', async () => {
+    await createUser('a@example.com');
+
+    const bad = await oauthCode('https://evil.example/api/mcp');
+    expect(bad.res.status).toBe(302);
+    expect(bad.location.searchParams.get('error')).toBe('invalid_target');
+    expect((await getLibsqlClient().execute('SELECT COUNT(*) AS n FROM oauth_codes')).rows[0].n).toBe(0);
+
+    const ok = await oauthCode(`${BASE}/api/mcp`);
+    const code = ok.location.searchParams.get('code') ?? '';
+    const exchange = {
+      grant_type: 'authorization_code',
+      code,
+      client_id: ok.client.client_id,
+      redirect_uri: REDIRECT,
+      code_verifier: ok.verifier,
+    };
+    const wrong = await tokenPost(formPost('/token', { ...exchange, resource: 'https://evil.example/api/mcp' }));
+    expect(wrong.status).toBe(400);
+    expect((await wrong.json()).error).toBe('invalid_target');
+
+    const good = await tokenPost(formPost('/token', { ...exchange, resource: `${BASE}/api/mcp` }));
+    // The rejected attempt did not consume the code.
+    expect(good.status).toBe(200);
+    const tokens = await good.json();
+    expect((await rpc(tokens.access_token, 'tools/list')).res.status).toBe(200);
+
+    const refreshBase = { grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: ok.client.client_id };
+    const refreshWrong = await tokenPost(formPost('/token', { ...refreshBase, resource: 'https://evil.example/api/mcp' }));
+    expect(refreshWrong.status).toBe(400);
+
+    // A token whose stored audience is not this server is not accepted by the MCP endpoint.
+    await getLibsqlClient().execute("UPDATE oauth_tokens SET resource = 'https://other.example/api/mcp'");
+    expect((await rpc(tokens.access_token, 'tools/list')).res.status).toBe(401);
+    const stale = await tokenPost(formPost('/token', refreshBase));
+    expect(stale.status).toBe(400);
+  });
+
+  it('prunes registrations whose only grants have expired', async () => {
+    await createUser('a@example.com');
+    const used = await oauthCode();
+    expect(used.res.status).toBe(303);
+    await getLibsqlClient().execute('UPDATE oauth_clients SET created_at = 1');
+    await getLibsqlClient().execute('UPDATE oauth_codes SET expires_at = 1');
+    await registerClientPost(json('/register', { redirect_uris: [REDIRECT] }));
+    expect((await getLibsqlClient().execute('SELECT COUNT(*) AS n FROM oauth_clients')).rows[0].n).toBe(1);
+    expect((await getLibsqlClient().execute('SELECT COUNT(*) AS n FROM oauth_codes')).rows[0].n).toBe(0);
+  });
+
+  // ---- Exact calendar dates (every date input of every tool) ----
+  it('rejects dates JavaScript would normalise', async () => {
+    const a = await createUser('a@example.com');
+    const entry = (await callTool(a.token, 'add_food_entry', { date: '2026-12-03', amount: 1, custom })).data;
+    for (const date of ['2026-02-31', '2026-13-01', '2026-04-31', '2026-00-10']) {
+      expect((await callTool(a.token, 'add_food_entry', { date, amount: 1, custom })).isError).toBe(true);
+      expect((await callTool(a.token, 'update_food_entry', { id: entry.id, date })).isError).toBe(true);
+      expect((await callTool(a.token, 'add_weight', { weightKg: 80, date })).isError).toBe(true);
+      expect((await callTool(a.token, 'get_diary', { from: date, to: '2026-12-31' })).isError).toBe(true);
+    }
+    expect((await callTool(a.token, 'add_food_entry', { date: '2028-02-29', amount: 1, custom })).isError).toBe(false);
   });
 });

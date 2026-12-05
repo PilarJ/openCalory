@@ -62,12 +62,21 @@ export async function registerClient(input: unknown): Promise<OAuthClient> {
   }
   await ensureServerSchema();
   const client = getLibsqlClient();
-  // Registrations nobody ever used would otherwise fill the cap permanently.
+  // Expired grants must not keep a registration alive; then registrations without any
+  // live grant would otherwise fill the cap permanently.
+  const now = Date.now();
+  await client.batch(
+    [
+      { sql: 'DELETE FROM oauth_codes WHERE expires_at < ?', args: [now] },
+      { sql: 'DELETE FROM oauth_tokens WHERE expires_at < ?', args: [now] },
+    ],
+    'write'
+  );
   await client.execute({
     sql: `DELETE FROM oauth_clients WHERE created_at < ?
           AND client_id NOT IN (SELECT client_id FROM oauth_tokens)
           AND client_id NOT IN (SELECT client_id FROM oauth_codes)`,
-    args: [Date.now() - UNUSED_CLIENT_TTL_MS],
+    args: [now - UNUSED_CLIENT_TTL_MS],
   });
   const count = await client.execute('SELECT COUNT(*) AS n FROM oauth_clients');
   if (Number((count.rows[0] as Record<string, unknown>).n) >= MAX_CLIENTS) {
@@ -106,23 +115,32 @@ export async function getClient(clientId: string): Promise<OAuthClient | null> {
   };
 }
 
+/** A client may only ask for the canonical resource (RFC 8707); anything else is rejected. */
+export function assertRequestedResource(requested: string | null, canonical: string): void {
+  if (requested && requested.replace(/\/$/, '') !== canonical) {
+    throw new OAuthError('invalid_target', 'Unknown resource; use the MCP endpoint URL');
+  }
+}
+
 export async function createAuthCode(input: {
   clientId: string;
   userId: string;
   redirectUri: string;
   codeChallenge: string;
+  resource: string;
 }): Promise<string> {
   await ensureServerSchema();
   const code = randomToken('occ_');
   await getLibsqlClient().execute({
-    sql: `INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, expires_at)
-          VALUES (?, ?, ?, ?, ?, ?)`,
+    sql: `INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, resource, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`,
     args: [
       sha256(code),
       input.clientId,
       input.userId,
       input.redirectUri,
       input.codeChallenge,
+      input.resource,
       Date.now() + AUTH_CODE_TTL_MS,
     ],
   });
@@ -135,21 +153,25 @@ export interface IssuedTokens {
   expiresIn: number;
 }
 
-async function issueTokens(clientId: string, userId: string): Promise<IssuedTokens> {
+async function issueTokens(
+  clientId: string,
+  userId: string,
+  resource: string
+): Promise<IssuedTokens> {
   const accessToken = randomToken('oca_');
   const refreshToken = randomToken('ocr_');
   const now = Date.now();
   await getLibsqlClient().batch(
     [
       {
-        sql: `INSERT INTO oauth_tokens (token_hash, kind, client_id, user_id, expires_at, created_at)
-              VALUES (?, 'access', ?, ?, ?, ?)`,
-        args: [sha256(accessToken), clientId, userId, now + ACCESS_TOKEN_TTL_SECONDS * 1000, now],
+        sql: `INSERT INTO oauth_tokens (token_hash, kind, client_id, user_id, resource, expires_at, created_at)
+              VALUES (?, 'access', ?, ?, ?, ?, ?)`,
+        args: [sha256(accessToken), clientId, userId, resource, now + ACCESS_TOKEN_TTL_SECONDS * 1000, now],
       },
       {
-        sql: `INSERT INTO oauth_tokens (token_hash, kind, client_id, user_id, expires_at, created_at)
-              VALUES (?, 'refresh', ?, ?, ?, ?)`,
-        args: [sha256(refreshToken), clientId, userId, now + REFRESH_TOKEN_TTL_MS, now],
+        sql: `INSERT INTO oauth_tokens (token_hash, kind, client_id, user_id, resource, expires_at, created_at)
+              VALUES (?, 'refresh', ?, ?, ?, ?, ?)`,
+        args: [sha256(refreshToken), clientId, userId, resource, now + REFRESH_TOKEN_TTL_MS, now],
       },
     ],
     'write'
@@ -170,13 +192,17 @@ export async function exchangeAuthCode(input: {
   clientId: string;
   redirectUri: string;
   codeVerifier: string;
+  /** Canonical resource of this server, and the `resource` the client sent (if any). */
+  resource: string;
+  requestedResource: string | null;
 }): Promise<IssuedTokens> {
+  assertRequestedResource(input.requestedResource, input.resource);
   await ensureServerSchema();
   const client = getLibsqlClient();
   const codeHash = sha256(input.code);
   // DELETE ... RETURNING makes the code single-use even under concurrent requests.
   const res = await client.execute({
-    sql: 'DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, user_id, redirect_uri, code_challenge, expires_at',
+    sql: 'DELETE FROM oauth_codes WHERE code_hash = ? RETURNING client_id, user_id, redirect_uri, code_challenge, resource, expires_at',
     args: [codeHash],
   });
   const row = res.rows[0] as Record<string, unknown> | undefined;
@@ -185,48 +211,59 @@ export async function exchangeAuthCode(input: {
     Number(row.expires_at) < Date.now() ||
     row.client_id !== input.clientId ||
     row.redirect_uri !== input.redirectUri ||
+    row.resource !== input.resource ||
     !pkceMatches(input.codeVerifier, String(row.code_challenge))
   ) {
     throw new OAuthError('invalid_grant', 'Invalid or expired authorization code');
   }
   const user = await getUserById(String(row.user_id));
   if (!user || user.blocked) throw new OAuthError('invalid_grant', 'Account unavailable');
-  return issueTokens(input.clientId, user.id);
+  return issueTokens(input.clientId, user.id, input.resource);
 }
 
 /** Rotates a refresh token: the old one is consumed, a new pair is returned. */
 export async function exchangeRefreshToken(input: {
   refreshToken: string;
   clientId: string;
+  resource: string;
+  requestedResource: string | null;
 }): Promise<IssuedTokens> {
+  assertRequestedResource(input.requestedResource, input.resource);
   await ensureServerSchema();
   const res = await getLibsqlClient().execute({
     sql: `DELETE FROM oauth_tokens WHERE token_hash = ? AND kind = 'refresh'
-          RETURNING client_id, user_id, expires_at`,
+          RETURNING client_id, user_id, resource, expires_at`,
     args: [sha256(input.refreshToken)],
   });
   const row = res.rows[0] as Record<string, unknown> | undefined;
-  if (!row || Number(row.expires_at) < Date.now() || row.client_id !== input.clientId) {
+  if (
+    !row ||
+    Number(row.expires_at) < Date.now() ||
+    row.client_id !== input.clientId ||
+    row.resource !== input.resource
+  ) {
     throw new OAuthError('invalid_grant', 'Invalid or expired refresh token');
   }
   const user = await getUserById(String(row.user_id));
   if (!user || user.blocked) throw new OAuthError('invalid_grant', 'Account unavailable');
-  return issueTokens(input.clientId, user.id);
+  return issueTokens(input.clientId, user.id, input.resource);
 }
 
+/** Accepts only tokens issued for `resource` (this server's canonical MCP URL). */
 export async function verifyOAuthAccessToken(
-  token: string
+  token: string,
+  resource: string
 ): Promise<{ user: AccountUser; clientName: string } | null> {
   if (!token.startsWith('oca_')) return null;
   await ensureServerSchema();
   const res = await getLibsqlClient().execute({
-    sql: `SELECT t.user_id, t.expires_at, c.client_name
+    sql: `SELECT t.user_id, t.resource, t.expires_at, c.client_name
           FROM oauth_tokens t LEFT JOIN oauth_clients c ON c.client_id = t.client_id
           WHERE t.token_hash = ? AND t.kind = 'access'`,
     args: [sha256(token)],
   });
   const row = res.rows[0] as Record<string, unknown> | undefined;
-  if (!row || Number(row.expires_at) < Date.now()) return null;
+  if (!row || Number(row.expires_at) < Date.now() || row.resource !== resource) return null;
   const user = await getUserById(String(row.user_id));
   if (!user || user.blocked) return null;
   return { user, clientName: String(row.client_name ?? 'OAuth client') };

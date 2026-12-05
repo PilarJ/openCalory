@@ -1,4 +1,5 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { NO_STORE_HEADERS } from '@/lib/auth/sync-auth';
 import { resolveMcpPrincipal } from '@/lib/mcp/auth';
 import { resourceMetadataUrl } from '@/lib/mcp/oauth-http';
@@ -9,6 +10,8 @@ export const runtime = 'nodejs';
 
 /** MCP over Streamable HTTP, stateless: one server + transport per request. */
 async function handle(request: Request): Promise<Response> {
+  const blocked = requireNotServerLocalOnly();
+  if (blocked) return blocked;
   const principal = await resolveMcpPrincipal(request);
   if (!principal) {
     return new Response(JSON.stringify({ error: 'unauthorized' }), {

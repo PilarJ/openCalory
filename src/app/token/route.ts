@@ -1,4 +1,5 @@
-import { corsPreflight, oauthErrorResponse, oauthJson } from '@/lib/mcp/oauth-http';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
+import { canonicalResource, corsPreflight, oauthErrorResponse, oauthJson } from '@/lib/mcp/oauth-http';
 import {
   exchangeAuthCode,
   exchangeRefreshToken,
@@ -8,10 +9,14 @@ import {
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
+  const blocked = requireNotServerLocalOnly();
+  if (blocked) return blocked;
   try {
     const form = new URLSearchParams(await request.text());
     const grantType = form.get('grant_type');
     const clientId = form.get('client_id') ?? '';
+    const resource = canonicalResource(request);
+    const requestedResource = form.get('resource');
     let tokens;
     if (grantType === 'authorization_code') {
       tokens = await exchangeAuthCode({
@@ -19,11 +24,15 @@ export async function POST(request: Request) {
         clientId,
         redirectUri: form.get('redirect_uri') ?? '',
         codeVerifier: form.get('code_verifier') ?? '',
+        resource,
+        requestedResource,
       });
     } else if (grantType === 'refresh_token') {
       tokens = await exchangeRefreshToken({
         refreshToken: form.get('refresh_token') ?? '',
         clientId,
+        resource,
+        requestedResource,
       });
     } else {
       throw new OAuthError('unsupported_grant_type', 'Unsupported grant_type');

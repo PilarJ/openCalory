@@ -409,6 +409,7 @@ async function createSchema(): Promise<SchemaMigrationResult> {
       user_id TEXT NOT NULL,
       redirect_uri TEXT NOT NULL,
       code_challenge TEXT NOT NULL,
+      resource TEXT NOT NULL,
       expires_at INTEGER NOT NULL
     );
 
@@ -417,6 +418,7 @@ async function createSchema(): Promise<SchemaMigrationResult> {
       kind TEXT NOT NULL,
       client_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
+      resource TEXT NOT NULL,
       expires_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL
     );
@@ -860,9 +862,14 @@ export async function getShortcutSyncStatus(
   };
 }
 
+/**
+ * `extraStatements` (e.g. an audit row) run in the same atomic batch as the mutation,
+ * so either both commit or neither does.
+ */
 export async function applyTableMutation(
   ownerId: string,
-  input: TableMutationInput
+  input: TableMutationInput,
+  extraStatements: InStatement[] = []
 ): Promise<void> {
   await ensureServerSchema();
   const client = getLibsqlClient();
@@ -912,7 +919,7 @@ export async function applyTableMutation(
         })
       );
     }
-    await client.batch(stmts, 'write');
+    await client.batch([...stmts, ...extraStatements], 'write');
     return;
   }
 
@@ -963,12 +970,54 @@ export async function applyTableMutation(
     }
 
     if (stmts.length > 0) {
-      await client.batch(stmts, 'write');
+      await client.batch([...stmts, ...extraStatements], 'write');
     }
     return;
   }
 
   throw new Error(`Unsupported operation: ${String(input.op)}`);
+}
+
+/**
+ * Replaces a food log row only if it still holds `expectedData` (compare-and-set), in one
+ * transaction with `extraStatements`. Returns false, changing nothing, when the row was
+ * deleted or edited meanwhile; never recreates a deleted row or clears its tombstone.
+ */
+export async function updateFoodLogIfUnchanged(
+  ownerId: string,
+  expectedData: string,
+  updated: FoodLogEntry,
+  extraStatements: InStatement[] = []
+): Promise<boolean> {
+  await ensureServerSchema();
+  const tx = await getLibsqlClient().transaction('write');
+  try {
+    const res = await tx.execute({
+      sql: `UPDATE food_logs SET date = ?, meal_slot = ?, food_id = ?, data = ?
+            WHERE user_id = ? AND id = ? AND data = ?`,
+      args: [
+        updated.date,
+        updated.mealSlot ?? 'log',
+        updated.foodId,
+        JSON.stringify(updated),
+        ownerId,
+        updated.id,
+        expectedData,
+      ],
+    });
+    if (res.rowsAffected !== 1) {
+      await tx.rollback();
+      return false;
+    }
+    for (const stmt of extraStatements) await tx.execute(stmt);
+    await tx.commit();
+    return true;
+  } catch (error) {
+    await tx.rollback();
+    throw error;
+  } finally {
+    tx.close();
+  }
 }
 
 export async function syncCentralTables(
@@ -1030,6 +1079,7 @@ export async function syncCentralTables(
       }
     }
 
+    const survivingFoodLogTs = new Map<string, number>();
     const survivingUpdatedAt: Record<
       'userGoals' | 'weightLogs' | 'foodsCache',
       Map<string, number>
@@ -1058,6 +1108,10 @@ export async function syncCentralTables(
           mergedTombstones.delete(key);
         }
 
+        if (tableName === 'foodLogs') {
+          survivingFoodLogTs.set(existingRow.id, rowTs);
+        }
+
         if (
           tableName === 'userGoals' ||
           tableName === 'weightLogs' ||
@@ -1084,7 +1138,14 @@ export async function syncCentralTables(
           mergedTombstones.delete(key);
         }
 
-        if (tableName === 'userGoals') {
+        if (tableName === 'foodLogs') {
+          // Legacy rows without updatedAt are versioned by createdAt; an older copy never wins.
+          const existingTs = survivingFoodLogTs.get(incomingRow.id);
+          if (existingTs !== undefined && rowTs < existingTs) {
+            continue;
+          }
+          survivingFoodLogTs.set(incomingRow.id, rowTs);
+        } else if (tableName === 'userGoals') {
           const existingTs = survivingUpdatedAt.userGoals.get(incomingRow.id);
           const incomingTs = (incomingRow as UserGoals).updatedAt;
           if (existingTs !== undefined && incomingTs <= existingTs) {

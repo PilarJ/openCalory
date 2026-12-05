@@ -16,6 +16,11 @@ export function issuerOf(request: Request): string {
   return new URL(request.url).origin;
 }
 
+/** Canonical MCP resource identifier (RFC 8707) that access tokens are bound to. */
+export function canonicalResource(request: Request): string {
+  return `${issuerOf(request)}/api/mcp`;
+}
+
 export function resourceMetadataUrl(request: Request): string {
   return `${issuerOf(request)}/.well-known/oauth-protected-resource/api/mcp`;
 }

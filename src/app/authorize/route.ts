@@ -10,8 +10,9 @@ import {
   releaseAttempt,
   reserveAttempts,
 } from '@/lib/auth/rate-limit';
-import { escapeHtml } from '@/lib/mcp/oauth-http';
-import { createAuthCode, getClient, type OAuthClient } from '@/lib/mcp/oauth-store';
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
+import { canonicalResource, escapeHtml } from '@/lib/mcp/oauth-http';
+import { assertRequestedResource, createAuthCode, getClient, type OAuthClient } from '@/lib/mcp/oauth-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,7 +42,10 @@ interface AuthParams {
 }
 
 /** Errors before the redirect target is trusted are shown, never redirected. */
-async function validate(source: URLSearchParams | FormData): Promise<AuthParams | NextResponse> {
+async function validate(
+  request: Request,
+  source: URLSearchParams | FormData
+): Promise<AuthParams | NextResponse> {
   const get = (name: string): string => {
     const value = source.get(name);
     return typeof value === 'string' ? value : '';
@@ -62,6 +66,11 @@ async function validate(source: URLSearchParams | FormData): Promise<AuthParams 
   const codeChallenge = get('code_challenge');
   if (get('code_challenge_method') !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge)) {
     return fail('invalid_request');
+  }
+  try {
+    assertRequestedResource(get('resource') || null, canonicalResource(request));
+  } catch {
+    return fail('invalid_target');
   }
   const values: Record<string, string> = {};
   for (const name of FORWARDED) values[name] = get(name);
@@ -88,13 +97,17 @@ ${error ? `<p class="err">${escapeHtml(error)}</p>` : ''}
 }
 
 export async function GET(request: Request) {
-  const params = await validate(new URL(request.url).searchParams);
+  const blocked = requireNotServerLocalOnly();
+  if (blocked) return blocked;
+  const params = await validate(request, new URL(request.url).searchParams);
   return params instanceof NextResponse ? params : form(params);
 }
 
 export async function POST(request: Request) {
+  const blocked = requireNotServerLocalOnly();
+  if (blocked) return blocked;
   const data = await request.formData();
-  const params = await validate(data);
+  const params = await validate(request, data);
   if (params instanceof NextResponse) return params;
 
   const email = String(data.get('email') ?? '').trim().toLowerCase();
@@ -121,6 +134,7 @@ export async function POST(request: Request) {
     userId: user.id,
     redirectUri: params.redirectUri,
     codeChallenge: params.codeChallenge,
+    resource: canonicalResource(request),
   });
   const target = new URL(params.redirectUri);
   target.searchParams.set('code', code);

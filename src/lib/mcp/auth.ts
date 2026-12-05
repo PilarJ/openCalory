@@ -1,5 +1,6 @@
 import { hasAccounts, verifyApiToken } from '@/lib/auth/accounts';
 import { extractBearerToken } from '@/lib/auth/sync-auth';
+import { canonicalResource } from './oauth-http';
 import { verifyOAuthAccessToken } from './oauth-store';
 import type { McpPrincipal } from './write-log';
 
@@ -9,7 +10,7 @@ export async function resolveMcpPrincipal(request: Request): Promise<McpPrincipa
   const token = extractBearerToken(request.headers.get('authorization'));
   if (!token) return null;
 
-  const oauth = await verifyOAuthAccessToken(token);
+  const oauth = await verifyOAuthAccessToken(token, canonicalResource(request));
   if (oauth) return { userId: oauth.user.id, client: `oauth: ${oauth.clientName}` };
 
   const user = await verifyApiToken(token, 'mcp');

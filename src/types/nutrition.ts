@@ -56,6 +56,7 @@ export interface FoodLogEntry {
   nutritionSnapshot: MacroNutrients & { micros: Micronutrients };
   note?: string;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface FoodServingOption {

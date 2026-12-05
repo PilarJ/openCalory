@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { ensureServerSchema, getLibsqlClient } from '@/lib/db/server-db';
+import type { InStatement } from '@libsql/client';
 
 export interface McpPrincipal {
   userId: string;
@@ -7,19 +7,21 @@ export interface McpPrincipal {
   client: string;
 }
 
-/** Records who changed what through MCP (kept in `mcp_write_log`). */
-export async function logMcpWrite(
+/** Audit row for `mcp_write_log`; run it in the same transaction as the diary change. */
+export function mcpWriteStatement(
   principal: McpPrincipal,
   tool: string,
   detail: Record<string, unknown>
-): Promise<void> {
-  await ensureServerSchema();
-  const at = Date.now();
-  await getLibsqlClient().execute({
+): InStatement {
+  return {
     sql: 'INSERT INTO mcp_write_log (id, user_id, at, client, tool, detail) VALUES (?, ?, ?, ?, ?, ?)',
-    args: [crypto.randomUUID(), principal.userId, at, principal.client, tool, JSON.stringify(detail)],
-  });
+    args: [crypto.randomUUID(), principal.userId, Date.now(), principal.client, tool, JSON.stringify(detail)],
+  };
+}
+
+/** Server log line, emitted only after the write and its audit row committed. */
+export function announceMcpWrite(principal: McpPrincipal, tool: string): void {
   console.info(
-    `[mcp] write user=${principal.userId} client=${JSON.stringify(principal.client)} tool=${tool} at=${new Date(at).toISOString()}`
+    `[mcp] write user=${principal.userId} client=${JSON.stringify(principal.client)} tool=${tool} at=${new Date().toISOString()}`
   );
 }

@@ -1,3 +1,4 @@
+import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { clientAddress, isClientAddressTrusted, type LimitedKey, reserveAttempts } from '@/lib/auth/rate-limit';
 import { corsPreflight, oauthErrorResponse, oauthJson } from '@/lib/mcp/oauth-http';
 import { OAuthError, registerClient } from '@/lib/mcp/oauth-store';
@@ -9,6 +10,8 @@ const REGISTER_GLOBAL_RULE = { limit: 200, windowMs: 60 * 60_000 };
 
 /** RFC 7591 dynamic client registration for public (PKCE) clients. */
 export async function POST(request: Request) {
+  const blocked = requireNotServerLocalOnly();
+  if (blocked) return blocked;
   // Without a trusted proxy the address can be forged, so a global cap backs it up.
   const keys: LimitedKey[] = [
     { key: `oauth:register:${clientAddress(request)}`, rule: REGISTER_RULE },
