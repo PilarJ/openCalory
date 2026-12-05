@@ -330,6 +330,25 @@ Content-Type: application/json
 
 `GET /api/weight/latest` returns today's latest manual weigh-in (`id`, `date`, `weight_kg`, `weight_lb`, `recorded_at`), or `null` fields if no manual weigh-in was logged today.
 
+### MCP Server (claude.ai, Claude Code, other agents)
+
+openCalory exposes your diary to AI agents over MCP (Streamable HTTP) at `https://<your-host>/api/mcp`. It needs accounts (the first registered user exists) and works on the signed-in user's data only.
+
+Tools: `get_diary`, `get_day_totals`, `search_foods`, `get_weight_history`, `get_goals` (read) and `add_food_entry`, `update_food_entry`, `delete_food_entry`, `add_weight` (write). Writes go to the server and reach the browser with the normal sync. Every write is recorded in the `mcp_write_log` table (user, time, client, tool).
+
+**claude.ai (custom connector):** Settings → Connectors → Add custom connector → URL `https://<your-host>/api/mcp`. Claude registers itself (OAuth 2.1 dynamic client registration + PKCE) and opens an openCalory sign-in page; log in with your account and allow.
+
+**Claude Code / bots (personal token):** create a token with scope `mcp` in Settings → Account → API tokens, then:
+
+```bash
+claude mcp add --transport http opencalory https://<your-host>/api/mcp \
+  --header "Authorization: Bearer oc_mcp_..."
+```
+
+**MCP Inspector:** `npx @modelcontextprotocol/inspector`, transport "Streamable HTTP", URL `https://<your-host>/api/mcp`; use either the Bearer token or the OAuth flow.
+
+Behind a reverse proxy set `OPENCALORY_PUBLIC_ORIGIN` so the OAuth metadata advertises the public URL. `/api/mcp`, `/authorize`, `/token`, `/register` and `/.well-known/oauth-*` must be reachable from the internet (the app authenticates them itself).
+
 ### Built-In Food Database Catalog
 
 openCalory embeds a unified **SQLite FTS5 catalog** (`public/data/food-catalog.db.gz` and `public/data/catalog-manifest.json`) directly in the repository with **130,362 deeply deduplicated foods** compressed to **20.17 MiB** (83.39 MiB uncompressed) — zero runtime fetching or extra setup required on Vercel, Docker, or local installs. In supported browsers, a background Web Worker verifies available OPFS storage quota, syncs the catalog once, and runs full-text and barcode queries locally with **~7ms median latency** offline (falling back transparently to `/api/foods/search` and `/api/foods/barcode/[code]` when OPFS is unavailable).
