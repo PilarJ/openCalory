@@ -89,4 +89,57 @@ BASE_BRANCH=sync/upstream-2026-01-02 OUTPUT_FILE=/dev/null BODY_FILE="$T/b" UPST
 rc=$?; set -e
 check "base==sync branch refused" "$([ $rc -ne 0 ] && echo refused)" "refused"
 
+# 8) conflict state on every path: conflict=false only when the branch holds the upstream tip
+#    and merges cleanly into the base branch. Isolated fixture per scenario.
+fx() { # fx <name>: fresh up/origin/work where fork and upstream both edit a.txt
+  F="$T/fx-$1"; g init -q "$F/up"
+  (cd "$F/up" && echo a > a.txt && echo b > b.txt && git add . && git commit -qm init)
+  g clone -q --bare "$F/up" "$F/origin.git"; g clone -q "$F/origin.git" "$F/work"
+  (cd "$F/work" && echo fork > a.txt && git commit -qam "fork edits a" && git push -q origin main)
+  (cd "$F/up" && echo up > a.txt && git commit -qam "up edits a")
+}
+frun() { # frun: run the script in the current fixture, print outputs
+  rm -f "$F/out" "$F/body.md"
+  (cd "$F/work" && OUTPUT_FILE="$F/out" BODY_FILE="$F/body.md" UPSTREAM_URL="$F/up" SYNC_DATE=2026-01-03 bash "$SCRIPT" >/dev/null)
+  cat "$F/out"
+}
+fbranch() { git --git-dir="$F/origin.git" rev-parse sync/upstream-2026-01-03; }
+fresolve() { # push a manual resolution (fork side wins) onto the sync branch
+  rm -rf "$F/res"; g clone -q "$F/origin.git" "$F/res"
+  (cd "$F/res" && git checkout -q sync/upstream-2026-01-03 && git merge -q origin/main -X theirs -m resolve >/dev/null && git push -q origin HEAD:sync/upstream-2026-01-03)
+}
+
+# 8a) Tester's repro: new upstream commit collides with the manual resolution
+fx a; frun >/dev/null; fresolve; resolved=$(fbranch)
+(cd "$F/up" && echo up-again > a.txt && git commit -qam "up edits a again")
+missing=$(git -C "$F/up" rev-parse --short HEAD)
+out=$(frun)
+check "resolution-collision: conflict=true" "$(echo "$out" | grep '^conflict=')" "conflict=true"
+check "resolution-collision: body lists a.txt" "$(grep -c '^- `a.txt`$' "$F/body.md")" 1
+check "resolution-collision: resolution kept" "$(fbranch)" "$resolved"
+check "resolution-collision: missing commit flagged" "$(grep -c "not on the branch yet" "$F/body.md")" 1
+check "resolution-collision: commit listed" "$(grep -c "^- $missing " "$F/body.md")" 1
+
+# 8b) existing branch already holds upstream tip but is unresolved (re-run, nothing new)
+fx b; frun >/dev/null; tip=$(fbranch)
+out=$(frun)
+check "rerun-unresolved: conflict=true" "$(echo "$out" | grep '^conflict=')" "conflict=true"
+check "rerun-unresolved: body lists a.txt" "$(grep -c '^- `a.txt`$' "$F/body.md")" 1
+check "rerun-unresolved: branch unchanged" "$(fbranch)" "$tip"
+
+# 8c) partial: unresolved branch + a clean new upstream commit merged on top -> still conflict
+fx c; frun >/dev/null; tip=$(fbranch)
+(cd "$F/up" && echo e > e.txt && git add . && git commit -qm "up: add e")
+out=$(frun)
+check "partial: conflict=true" "$(echo "$out" | grep '^conflict=')" "conflict=true"
+check "partial: new commit merged on top" "$(git --git-dir="$F/origin.git" merge-base --is-ancestor "$tip" sync/upstream-2026-01-03 && git --git-dir="$F/origin.git" ls-tree -r --name-only sync/upstream-2026-01-03 | grep -c '^e.txt$')" 1
+check "partial: body lists a.txt" "$(grep -c '^- `a.txt`$' "$F/body.md")" 1
+
+# 8d) resolution + clean new upstream commit -> conflict=false, nothing flagged missing
+fx d; frun >/dev/null; fresolve
+(cd "$F/up" && echo e > e.txt && git add . && git commit -qm "up: add e")
+out=$(frun)
+check "resolved+clean: conflict=false" "$(echo "$out" | grep '^conflict=')" "conflict=false"
+check "resolved+clean: nothing missing" "$(grep -c "not on the branch yet" "$F/body.md")" 0
+
 exit $fail

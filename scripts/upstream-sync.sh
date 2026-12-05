@@ -14,6 +14,8 @@
 # Existing branch (re-run) -> never replaced; upstream is merged on top when it moved.
 # Conflicting   -> branch = upstream tip (no conflict markers are ever committed);
 #                  the PR body lists the conflicting files.
+# conflict=true whenever the branch lacks the upstream tip (new upstream commits collide
+# with it, e.g. with a manual resolution) or does not merge cleanly into the base branch.
 set -euo pipefail
 
 : "${UPSTREAM_URL:?UPSTREAM_URL is required}"
@@ -90,12 +92,19 @@ else
   fi
 fi
 
-# Report whether the branch as it will stand merges cleanly into the base branch.
+# conflict=false only when the branch as it will stand holds the upstream tip AND merges
+# cleanly into the base branch. Checked on the final head, so every path above (fresh merge,
+# fresh conflict, re-run on an existing/resolved branch, nothing new) is covered.
+conflict=false; conflict_files=""; missing_upstream=false
+if ! git merge-base --is-ancestor "$upstream_sha" "$head_sha"; then
+  # New upstream commits collide with the branch (e.g. a manual resolution): not merged.
+  missing_upstream=true; conflict=true
+  merge_tree "$head_sha" "$upstream_sha"; conflict_files="$merge_files"
+fi
 merge_tree "$base_sha" "$head_sha"
-if [ "$merge_rc" -eq 0 ]; then
-  conflict=false; conflict_files=""
-else
-  conflict=true; conflict_files="$merge_files"
+if [ "$merge_rc" -ne 0 ]; then
+  conflict=true
+  conflict_files=$(printf '%s\n%s\n' "$conflict_files" "$merge_files" | sed '/^$/d' | sort -u)
 fi
 
 # Only the sync branch is ever pushed, without force: an existing branch is only fast-forwarded.
@@ -113,7 +122,12 @@ fi
   echo
   if [ "$conflict" = true ]; then
     echo "## ⚠️ Merge conflicts"
-    echo "Merging into \`${BASE_BRANCH}\` conflicts in these files:"
+    if [ "$missing_upstream" = true ]; then
+      echo "Upstream commits up to \`${upstream_sha}\` are not on the branch yet: they conflict with it (e.g. with a previous manual resolution)."
+      echo "Merge them: \`git fetch ${UPSTREAM_URL} ${UPSTREAM_BRANCH} && git checkout ${BRANCH} && git merge FETCH_HEAD\`, fix the files, push."
+      echo
+    fi
+    echo "Conflicting files (with upstream and/or \`${BASE_BRANCH}\`):"
     echo
     echo "$conflict_files" | sed -n '1,100p' | sed 's/^/- `/; s/$/`/'
     total_files=$(printf '%s\n' "$conflict_files" | wc -l | tr -d ' ')

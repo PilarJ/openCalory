@@ -159,7 +159,7 @@ This fork ([PilarJ/openCalory](https://github.com/PilarJ/openCalory)) tracks [Na
 - Conflict: the PR is still opened, lists the conflicting files in its description and gets the `agent-ready` label. The branch holds no conflict markers (upstream tip); resolve by merging `origin/main` into it and pushing.
 - Requires *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*.
 - **Checks do not start on their own** (PRs created with `GITHUB_TOKEN` do not trigger workflows), and that is intentional: the PR contains unreviewed upstream code, and same-repository runs execute it with this repo's workflows and token. Review the exact sync commit (its SHA is in the PR description, `git diff main...<sha>`) first; only then authorize a run. For code you do not trust, validate it in a fork or a separate environment with read-only permissions and no secrets instead.
-- A re-run on the same day never replaces an existing sync branch (your conflict resolution is kept); new upstream commits are merged on top of it.
+- A re-run on the same day never replaces an existing sync branch (your conflict resolution is kept); new upstream commits are merged on top of it. If they conflict with the resolution, the branch is left as is, the PR is reported as a conflict (`agent-ready`) and its description names the upstream commits still to merge and the conflicting files.
 - Logic lives in `scripts/upstream-sync.sh`; test it with `bash scripts/upstream-sync.test.sh`.
 
 ## Self-Hosting Guide
