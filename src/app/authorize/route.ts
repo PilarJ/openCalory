@@ -76,7 +76,8 @@ function form(params: AuthParams, error?: string): NextResponse {
     .join('');
   return page(
     `<h1>Connect to openCalory</h1>
-<p><strong>${escapeHtml(params.client.clientName)}</strong> wants to read and write your food diary.</p>
+<p><strong>${escapeHtml(params.client.clientName)}</strong> (unverified app, self-registered) wants to read and write your food diary.</p>
+<p>After you allow, you are sent to <strong>${escapeHtml(new URL(params.redirectUri).host)}</strong>. Only continue if you started this connection yourself.</p>
 ${error ? `<p class="err">${escapeHtml(error)}</p>` : ''}
 <form method="post" action="/authorize">${hidden}
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>

@@ -7,6 +7,7 @@ export const ACCESS_TOKEN_TTL_SECONDS = 3600;
 const REFRESH_TOKEN_TTL_MS = 30 * 86_400_000;
 const AUTH_CODE_TTL_MS = 10 * 60_000;
 const MAX_CLIENTS = 1000;
+const UNUSED_CLIENT_TTL_MS = 24 * 3_600_000;
 
 export interface OAuthClient {
   clientId: string;
@@ -61,6 +62,13 @@ export async function registerClient(input: unknown): Promise<OAuthClient> {
   }
   await ensureServerSchema();
   const client = getLibsqlClient();
+  // Registrations nobody ever used would otherwise fill the cap permanently.
+  await client.execute({
+    sql: `DELETE FROM oauth_clients WHERE created_at < ?
+          AND client_id NOT IN (SELECT client_id FROM oauth_tokens)
+          AND client_id NOT IN (SELECT client_id FROM oauth_codes)`,
+    args: [Date.now() - UNUSED_CLIENT_TTL_MS],
+  });
   const count = await client.execute('SELECT COUNT(*) AS n FROM oauth_clients');
   if (Number((count.rows[0] as Record<string, unknown>).n) >= MAX_CLIENTS) {
     throw new OAuthError('temporarily_unavailable', 'Too many registered clients', 429);

@@ -372,3 +372,30 @@ describe('OAuth 2.1 flow', () => {
     expect((await rpc(tokens.access_token, 'tools/list')).res.status).toBe(401);
   });
 });
+
+describe('OAuth registration hardening', () => {
+  beforeEach(() => {
+    resetServerDbForTests();
+    resetRateLimitsForTests();
+  });
+
+  it('shows the redirect host on the consent page and prunes unused clients', async () => {
+    const reg = await (
+      await registerClientPost(json('/register', { client_name: 'Evil', redirect_uris: ['https://cb.example.org/x'] }))
+    ).json();
+    const { challenge } = pkce();
+    const page = await authorizeGet(
+      new Request(
+        `${BASE}/authorize?${new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: 'https://cb.example.org/x', code_challenge: challenge, code_challenge_method: 'S256' })}`
+      )
+    );
+    const html = await page.text();
+    expect(html).toContain('cb.example.org');
+    expect(html).toContain('unverified');
+
+    await getLibsqlClient().execute('UPDATE oauth_clients SET created_at = 1');
+    await registerClientPost(json('/register', { redirect_uris: ['https://cb.example.org/y'] }));
+    const left = await getLibsqlClient().execute('SELECT COUNT(*) AS n FROM oauth_clients');
+    expect(Number(left.rows[0].n)).toBe(1);
+  });
+});
