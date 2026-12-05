@@ -51,6 +51,38 @@ check "conflict: body lists a.txt" "$(grep -c '^- `a.txt`$' "$T/body.md")" 1
 check "conflict: no markers in branch" "$(git --git-dir="$T/origin.git" grep -c '<<<<<<<' sync/upstream-2026-01-02 || true)" ""
 check "conflict: main untouched" "$(main_sha)" "$before"
 
+# 6) re-run on the same day keeps a pushed manual resolution
+git fetch -q origin; rm -rf "$T/res"; g clone -q "$T/origin.git" "$T/res"
+(cd "$T/res" && git checkout -q sync/upstream-2026-01-02 && git merge -q origin/main -X ours -m "resolve" && git push -q origin HEAD:sync/upstream-2026-01-02)
+resolved=$(git --git-dir="$T/origin.git" rev-parse sync/upstream-2026-01-02)
+out=$(run)
+check "rerun: resolution kept" "$(git --git-dir="$T/origin.git" rev-parse sync/upstream-2026-01-02)" "$resolved"
+check "rerun: resolved branch reports conflict=false" "$(echo "$out" | grep '^conflict=')" "conflict=false"
+# upstream moves on: merged on top of the resolution, never replacing it
+(cd "$T/up" && echo d > d.txt && git add . && git commit -qm "up: add d")
+run >/dev/null
+check "rerun: resolution is ancestor of new tip" "$(git --git-dir="$T/origin.git" merge-base --is-ancestor "$resolved" sync/upstream-2026-01-02 && echo yes)" "yes"
+check "rerun: new upstream commit included" "$(git --git-dir="$T/origin.git" ls-tree -r --name-only sync/upstream-2026-01-02 | grep -c '^d.txt$')" 1
+git --git-dir="$T/origin.git" branch -D sync/upstream-2026-01-02 -q
+
+# 7) bounded report under pipefail: many commits with long subjects, many conflicting files
+long=$(printf 'x%.0s' $(seq 1 300))
+for i in $(seq 1 75); do (cd "$T/up" && echo "$i" > "n$i.txt" && git add . && git commit -qm "$long $i"); done
+out=$(run)
+check "many-commits: changed=true" "$(echo "$out" | grep -c '^changed=true')" 1
+check "many-commits: log capped at 50" "$(grep -c '^- [0-9a-f]\{7,\} ' "$T/body.md")" 50
+check "many-commits: subjects truncated" "$(awk '/^- / && length>130' "$T/body.md" | wc -l | tr -d ' ')" 0
+git --git-dir="$T/origin.git" branch -D sync/upstream-2026-01-02 -q
+for i in $(seq 1 1200); do echo fork > "$T/work/k$i.txt"; done
+(cd "$T/work" && git add . && git commit -qm "fork many" && git push -q origin main)
+for i in $(seq 1 1200); do echo up > "$T/up/k$i.txt"; done
+(cd "$T/up" && git add . && git commit -qm "up many")
+out=$(run)
+check "many-conflicts: conflict=true" "$(echo "$out" | grep '^conflict=')" "conflict=true"
+check "many-conflicts: branch created" "$(git --git-dir="$T/origin.git" branch --list 'sync/*' | wc -l | tr -d ' ')" 1
+check "many-conflicts: file list capped" "$(grep -c '^- `' "$T/body.md")" 100
+check "many-conflicts: overflow noted" "$(grep -c 'and [0-9]* more' "$T/body.md")" 1
+
 # 5) base branch can never be pushed to
 set +e
 BASE_BRANCH=sync/upstream-2026-01-02 OUTPUT_FILE=/dev/null BODY_FILE="$T/b" UPSTREAM_URL="$T/up" SYNC_DATE=2026-01-02 bash "$SCRIPT" >/dev/null 2>&1

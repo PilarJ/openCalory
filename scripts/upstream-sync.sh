@@ -11,6 +11,7 @@
 #
 # Outputs: changed=true|false, conflict=true|false, branch, title.
 # Clean merge   -> branch = merge commit (base + upstream), pushed to origin.
+# Existing branch (re-run) -> never replaced; upstream is merged on top when it moved.
 # Conflicting   -> branch = upstream tip (no conflict markers are ever committed);
 #                  the PR body lists the conflicting files.
 set -euo pipefail
@@ -41,40 +42,66 @@ if git merge-base --is-ancestor "$upstream_sha" "$base_sha"; then
 fi
 
 new_commits=$(git rev-list --count "$base_sha..$upstream_sha")
-log=$(git log --no-merges --format='- %h %s' "$base_sha..$upstream_sha" | head -50)
-
-set +e
-merge_out=$(git merge-tree --write-tree --name-only "$base_sha" "$upstream_sha")
-merge_rc=$?
-set -e
+# `git log -n` / `sed` instead of `| head`: an early-exiting reader kills the writer
+# with SIGPIPE (exit 141) under pipefail.
+log=$(git log --no-merges -n 50 --format='- %h %s' "$base_sha..$upstream_sha" | cut -c1-120)
 
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-github-actions[bot]}"
 export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
 export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-$GIT_AUTHOR_NAME}"
 export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-$GIT_AUTHOR_EMAIL}"
 
-if [ "$merge_rc" -eq 0 ]; then
-  tree=$(echo "$merge_out" | head -1)
-  head_sha=$(git commit-tree "$tree" -p "$base_sha" -p "$upstream_sha" \
-    -m "sync: merge upstream/${UPSTREAM_BRANCH} (${SYNC_DATE})")
-  conflict=false
-elif [ "$merge_rc" -eq 1 ]; then
-  # --name-only prints: tree oid, conflicted file names, blank line, informational messages
-  conflict_files=$(echo "$merge_out" | awk 'NR==1{next} /^$/{exit} {print}' | sort -u)
-  head_sha="$upstream_sha"
-  conflict=true
-else
-  echo "git merge-tree failed (rc=$merge_rc): $merge_out" >&2; exit 1
-fi
+# merge_tree <a> <b>: sets merge_rc, merge_tree_oid and merge_files (conflicted names).
+# --name-only prints: tree oid, conflicted file names, blank line, informational messages.
+merge_tree() {
+  local out
+  set +e; out=$(git merge-tree --write-tree --name-only "$1" "$2"); merge_rc=$?; set -e
+  if [ "$merge_rc" -gt 1 ]; then
+    echo "git merge-tree failed (rc=$merge_rc): $out" >&2; exit 1
+  fi
+  merge_tree_oid=$(printf '%s\n' "$out" | sed -n 1p)
+  merge_files=$(printf '%s\n' "$out" | awk 'NR==1{next} /^$/{done=1} !done{print}' | sort -u)
+}
 
-# Only the sync branch is ever pushed. Sync the lease with the remote state first
-# (a re-run on the same day may find the branch already there, or deleted).
+# A sync branch that already exists on origin may carry a manual conflict resolution:
+# keep it and only add upstream commits on top, never replace it.
+remote_sha=""
 if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   git fetch --quiet origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
-else
-  git update-ref -d "refs/remotes/origin/${BRANCH}" 2>/dev/null || true
+  remote_sha=$(git rev-parse "refs/remotes/origin/${BRANCH}")
 fi
-git push --force-with-lease origin "${head_sha}:refs/heads/${BRANCH}"
+
+if [ -n "$remote_sha" ]; then
+  head_sha="$remote_sha"
+  if ! git merge-base --is-ancestor "$upstream_sha" "$remote_sha"; then
+    merge_tree "$remote_sha" "$upstream_sha"
+    if [ "$merge_rc" -eq 0 ]; then
+      head_sha=$(git commit-tree "$merge_tree_oid" -p "$remote_sha" -p "$upstream_sha" \
+        -m "sync: merge upstream/${UPSTREAM_BRANCH} (${SYNC_DATE})")
+    fi
+  fi
+else
+  merge_tree "$base_sha" "$upstream_sha"
+  if [ "$merge_rc" -eq 0 ]; then
+    head_sha=$(git commit-tree "$merge_tree_oid" -p "$base_sha" -p "$upstream_sha" \
+      -m "sync: merge upstream/${UPSTREAM_BRANCH} (${SYNC_DATE})")
+  else
+    head_sha="$upstream_sha"
+  fi
+fi
+
+# Report whether the branch as it will stand merges cleanly into the base branch.
+merge_tree "$base_sha" "$head_sha"
+if [ "$merge_rc" -eq 0 ]; then
+  conflict=false; conflict_files=""
+else
+  conflict=true; conflict_files="$merge_files"
+fi
+
+# Only the sync branch is ever pushed, without force: an existing branch is only fast-forwarded.
+if [ "$head_sha" != "$remote_sha" ]; then
+  git push origin "${head_sha}:refs/heads/${BRANCH}"
+fi
 
 {
   echo "Automated sync of \`${UPSTREAM_URL}\` \`${UPSTREAM_BRANCH}\` (${new_commits} new commit(s))."
@@ -82,13 +109,17 @@ git push --force-with-lease origin "${head_sha}:refs/heads/${BRANCH}"
   echo "## New upstream commits"
   echo "$log"
   echo
+  echo "Sync commit to review: \`${head_sha}\`. Review this exact commit before any CI run is authorized (see README)."
+  echo
   if [ "$conflict" = true ]; then
     echo "## ⚠️ Merge conflicts"
     echo "Merging into \`${BASE_BRANCH}\` conflicts in these files:"
     echo
-    echo "$conflict_files" | sed 's/^/- `/; s/$/`/'
+    echo "$conflict_files" | sed -n '1,100p' | sed 's/^/- `/; s/$/`/'
+    total_files=$(printf '%s\n' "$conflict_files" | wc -l | tr -d ' ')
+    if [ "$total_files" -gt 100 ]; then echo "- ... and $((total_files - 100)) more"; fi
     echo
-    echo "The branch points at the upstream tip (no conflict markers are committed)."
+    echo "The branch holds no conflict markers (upstream tip, or a previous manual resolution plus newer upstream commits)."
     echo "Resolve: \`git fetch origin && git checkout ${BRANCH} && git merge origin/${BASE_BRANCH}\`, fix the files, push."
   else
     echo "Merges cleanly into \`${BASE_BRANCH}\`."

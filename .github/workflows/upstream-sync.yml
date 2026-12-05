@@ -46,7 +46,13 @@ jobs:
           existing=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
             gh pr edit "$existing" --body-file "$BODY_FILE"
-            echo "PR #$existing already open, body updated"
+            has_label=$(gh pr view "$existing" --json labels --jq '[.labels[].name] | index("agent-ready") != null')
+            if [ "$CONFLICT" = "true" ] && [ "$has_label" != "true" ]; then
+              gh pr edit "$existing" --add-label agent-ready
+            elif [ "$CONFLICT" != "true" ] && [ "$has_label" = "true" ]; then
+              gh pr edit "$existing" --remove-label agent-ready
+            fi
+            echo "PR #$existing already open, body and label updated"
             exit 0
           fi
           args=(--base main --head "$BRANCH" --title "$TITLE" --body-file "$BODY_FILE")
