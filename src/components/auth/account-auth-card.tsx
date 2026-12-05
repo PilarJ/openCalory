@@ -149,12 +149,16 @@ export function AccountAuthCard({
       }
       setPassword('');
       setSyncAccessKey('');
-      await ensureLocalDataOwner(data.user);
       if (isStale()) {
-        // Cancelled while the diary was switching: do not publish this session.
+        // Last chance to cancel: nothing was switched yet, so just undo the session.
         await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
         return;
       }
+      // Commit point: from here the diary switches to this account and the
+      // attempt always completes, even if the form is edited meanwhile. Undoing
+      // the session after the switch would leave the diary of an account that
+      // is not signed in.
+      await ensureLocalDataOwner(data.user);
       const store = useLoggerStore.getState();
       store.setAccountState(true, data.user);
       store.setSyncAuthLocked(false);

@@ -194,4 +194,33 @@ describe('cancelled sign-in is serialized with the next submission', () => {
     expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(userA.id);
     expect(server.sequence()).toEqual(['login:a@example.com', 'logout', 'login:a@example.com']);
   });
+
+  it('cancel while the diary owner switches: the switch completes and is published, never half-committed', async () => {
+    await seedAccountDiary(userA.id);
+    window.localStorage.removeItem(DIRTY_SYNC_KEY); // nothing unsynced: no confirmation, the switch just clears
+    const server = stubServer();
+    const onAuthenticated = vi.fn();
+    const realSetItem = Storage.prototype.setItem;
+    let cancelled = false;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === DATA_OWNER_KEY && value === userB.id && !cancelled) {
+        cancelled = true;
+        setEmail(userA.email); // cancel after the diary was cleared, before the owner marker is written
+      }
+      return realSetItem.call(this, key, value);
+    });
+    render(<AccountAuthCard onAuthenticated={onAuthenticated} />);
+    setEmail(userB.email);
+    setPassword();
+    submit();
+    await server.answer(0);
+
+    await waitFor(() => expect(onAuthenticated).toHaveBeenCalledWith(userB));
+    expect(cancelled).toBe(true);
+    expect(await db.foodLogs.count()).toBe(0);
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(userB.id);
+    expect(useLoggerStore.getState().accountUser).toEqual(userB);
+    expect(server.sequence()).toEqual(['login:b@example.com']); // no logout after the switch
+    vi.restoreAllMocks();
+  });
 });
