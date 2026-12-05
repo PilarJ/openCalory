@@ -1,0 +1,10 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+# False positive: nutrient metadata key 'vitaminB12Mcg' is not a secret.
+description = "daily-summary.ts nutrient metadata (generic-api-key false positive)"
+targetRules = ["generic-api-key"]
+paths = ['''^src/lib/nutrition/daily-summary\.ts$''']
+regexTarget = "line"
+regexes = ['''vitaminB12Mcg''']
