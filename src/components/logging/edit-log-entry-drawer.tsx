@@ -598,6 +598,8 @@ function EditLogEntryContent({
         },
         ...(trimmedNote ? { note: trimmedNote } : {}),
         createdAt: entry.createdAt,
+        // Server merge versions rows by max(updatedAt, createdAt); entries created via MCP carry a newer updatedAt.
+        updatedAt: nextUpdatedAt(entry),
       };
 
       await db.foodLogs.put(updated);
@@ -606,7 +608,10 @@ function EditLogEntryContent({
       showUndoToast({
         message: `Updated ${updated.name}`,
         onUndo: async () => {
-          await db.foodLogs.put(previousSnapshot);
+          await db.foodLogs.put({
+            ...previousSnapshot,
+            updatedAt: nextUpdatedAt(updated),
+          });
         },
       });
 
@@ -1065,6 +1070,11 @@ function EditLogEntryContent({
       </motion.div>
     </motion.div>
   );
+}
+
+/** Strictly newer than the entry's current version, even if the device clock lags the server's. */
+function nextUpdatedAt(entry: FoodLogEntry): number {
+  return Math.max(Date.now(), (entry.updatedAt ?? entry.createdAt ?? 0) + 1);
 }
 
 export function EditLogEntryDrawer({ entry, onClose }: EditLogEntryDrawerProps) {
