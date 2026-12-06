@@ -1,0 +1,15 @@
+# Multi-instance manifest read by manage_repos on srv (PilarJ/server-tools, manage_repos/README.md).
+# Production openCalory is the upstream image deployed by PilarJ/opencalory-deploy and keeps running
+# untouched on opencalory.pilarj.cz.
+# Handover of that origin to testing is NOT allowed (IndexedDB and service worker follow the origin): testing
+# needs a dedicated hostname first; install.sh refuses to register opencalory.pilarj.cz for testing. `main` here lists that domain only to hold it: while main holds it,
+# `testing` runs on srv without a public address (loopback port below). The srv dispatch of `main`
+# (INSTANCE_NAME=main) is rejected by update.sh before any Docker call.
+instances:
+  - name: main
+    branch: main
+    domain: opencalory.pilarj.cz
+  - name: testing
+    branch: testing
+    domain: opencalory.pilarj.cz
+    port: 21180 # published on 127.0.0.1 only; registered in server-tools tunnel/ports.md
