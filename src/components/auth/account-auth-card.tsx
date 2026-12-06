@@ -28,6 +28,18 @@ interface AuthResponse {
   syncKeyRequired?: boolean;
 }
 
+/** True when the server confirmed the sign-out (a failed one leaves the session valid). */
+async function signOut(): Promise<boolean> {
+  try {
+    return (await fetch('/api/auth/logout', { method: 'POST' })).ok;
+  } catch {
+    return false;
+  }
+}
+
+const SIGN_OUT_FAILED =
+  'Signing out failed, so you may still be signed in. Retry signing out before you continue.';
+
 const INPUT_CLASS =
   'w-full h-9 pl-8 pr-3 rounded-xl bg-card border border-border/60 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-border-focus';
 
@@ -65,6 +77,8 @@ export function AccountAuthCard({
    * resumes after an await for an older form raises no confirmation, signs
    * nobody in and leaves the local diary alone.
    */
+  /** Set while a rollback sign-out failed; holds what to do once a retry succeeds. */
+  const [signOutRetry, setSignOutRetry] = useState<{ resume: () => void } | null>(null);
   const attemptRef = useRef<AbortController | null>(null);
   /**
    * Settles when the latest attempt has finished everything it does, including
@@ -79,7 +93,7 @@ export function AccountAuthCard({
   };
 
   const submit = async (confirmedLoss: boolean, endpoint: AuthMode = mode) => {
-    if (!email.trim() || !password || isSubmitting) return;
+    if (!email.trim() || !password || isSubmitting || signOutRetry) return;
     const attempt = new AbortController();
     attemptRef.current = attempt;
     const isStale = () => attemptRef.current !== attempt;
@@ -128,7 +142,7 @@ export function AccountAuthCard({
       const data = (await res.json().catch(() => ({}))) as AuthResponse;
       if (isStale()) {
         // The server may have signed in already: undo it, the user asked for something else.
-        if (res.ok) await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+        if (res.ok && !(await signOut())) setError(SIGN_OUT_FAILED);
         return;
       }
       if (!res.ok || !data.user) {
@@ -143,17 +157,30 @@ export function AccountAuthCard({
       if (!confirmedLoss) {
         const records = await countDeviceOnlyRecords(data.user);
         if (isStale() || records > 0) {
-          await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-          if (isStale()) return;
-          // The account exists now: registering again would fail (409), so the
-          // form switches to sign-in (credentials stay filled) and says why.
-          if (endpoint === 'register') {
-            setMode('login');
-            setNotice(
-              'Your account was created, but you are not signed in yet and your diary on this device is unchanged. Sign in with the same e-mail and password to continue.'
-            );
+          const signedOut = await signOut();
+          if (isStale()) {
+            if (!signedOut) setError(SIGN_OUT_FAILED);
+            return;
           }
-          setPendingLoss({ records, anonymous: false, retryMode: 'login' });
+          const explainLoss = () => {
+            // The account exists now: registering again would fail (409), so the
+            // form switches to sign-in (credentials stay filled) and says why.
+            if (endpoint === 'register') {
+              setMode('login');
+              setNotice(
+                'Your account was created, but you are not signed in yet and your diary on this device is unchanged. Sign in with the same e-mail and password to continue.'
+              );
+            }
+            setPendingLoss({ records, anonymous: false, retryMode: 'login' });
+          };
+          if (!signedOut) {
+            // The session may still be valid: say so, and only explain the
+            // loss once a retry confirmed the sign-out.
+            setError(SIGN_OUT_FAILED);
+            setSignOutRetry({ resume: explainLoss });
+            return;
+          }
+          explainLoss();
           return;
         }
       }
@@ -185,6 +212,18 @@ export function AccountAuthCard({
     }
   };
 
+  const retrySignOut = async () => {
+    const retry = signOutRetry;
+    if (!retry || isSubmitting) return;
+    setIsSubmitting(true);
+    const signedOut = await signOut();
+    setIsSubmitting(false);
+    if (!signedOut) return;
+    setSignOutRetry(null);
+    setError(null);
+    retry.resume();
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     void submit(false);
@@ -202,6 +241,8 @@ export function AccountAuthCard({
     setPendingLoss(null);
     setNotice(null);
     setIsSubmitting(false);
+    // The failed sign-out still has to be retried, but its follow-up belonged to the old form.
+    setSignOutRetry((retry) => (retry ? { resume: () => undefined } : null));
   };
 
   const isRegister = mode === 'register';
@@ -341,6 +382,16 @@ export function AccountAuthCard({
         </p>
       )}
 
+      {signOutRetry && (
+        <button
+          type="button"
+          onClick={() => void retrySignOut()}
+          disabled={isSubmitting}
+          className="h-8 px-3 rounded-xl border border-border/60 text-xs font-medium"
+        >
+          Retry signing out
+        </button>
+      )}
       {error && (
         <ShakeOnError shakeKey={error}>
           <p className="text-[11px] text-[var(--neutral-over)]" role="status">

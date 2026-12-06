@@ -28,8 +28,30 @@ function storage(): Storage | null {
   }
 }
 
+const OWNER_LOCK_NAME = 'opencalory-data-owner';
+let ownerChangeQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs an owner change exclusively: across tabs through the Web Locks API,
+ * and within this page through a queue (also the fallback without Web Locks).
+ * Every change of the diary owner goes through it, so two changes never
+ * interleave and each can trust the marker it re-reads inside.
+ */
+function withOwnerLock<T>(task: () => Promise<T>): Promise<T> {
+  const queued = ownerChangeQueue.then(async (): Promise<T> => {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+    return locks ? await locks.request(OWNER_LOCK_NAME, task) : await task();
+  });
+  ownerChangeQueue = queued.catch(() => undefined);
+  return queued;
+}
+
 /** Wipes every local table and the sync bookkeeping of the previous owner. */
-export async function clearLocalUserData(): Promise<void> {
+export function clearLocalUserData(): Promise<void> {
+  return withOwnerLock(wipeLocalUserData);
+}
+
+async function wipeLocalUserData(): Promise<void> {
   await withoutCentralSync(() =>
     db.transaction('rw', db.tables, async () => {
       await Promise.all(db.tables.map((table) => table.clear()));
@@ -47,13 +69,17 @@ export async function clearLocalUserData(): Promise<void> {
  *   took over the server's legacy data, inherits it; anyone else starts empty.
  * - Different owner: local data is cleared.
  */
-export async function ensureLocalDataOwner(user: DataOwnerUser): Promise<boolean> {
+export function ensureLocalDataOwner(user: DataOwnerUser): Promise<boolean> {
+  return withOwnerLock(() => assignLocalDataOwner(user));
+}
+
+async function assignLocalDataOwner(user: DataOwnerUser): Promise<boolean> {
   const store = storage();
   const previousOwner = readLocalOwnerMarker();
   if (previousOwner === user.id) return false;
 
   const inheritsLegacyData = previousOwner === null && user.role === 'admin';
-  if (!inheritsLegacyData) await clearLocalUserData();
+  if (!inheritsLegacyData) await wipeLocalUserData();
   store?.setItem(DATA_OWNER_KEY, user.id);
   return !inheritsLegacyData;
 }
@@ -73,17 +99,23 @@ export function getLocalAccountOwner(): string | null {
  * local data is wiped first (never pushed to the server); a diary without an
  * account owner is kept.
  */
-export async function startAnonymousLocalData(): Promise<void> {
+export function startAnonymousLocalData(): Promise<void> {
+  return withOwnerLock(beginAnonymousLocalData);
+}
+
+async function beginAnonymousLocalData(): Promise<void> {
   if (getLocalAccountOwner() === null) {
     // Single-user era diary: keep it unmarked so the first admin can still
     // inherit it. An empty diary has nothing to inherit, so entries added from
     // now on are marked as anonymous.
     if (readLocalOwnerMarker() === null && (await countDiaryRecords()) === 0) {
-      storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
+      // Re-check at write time: another tab may have assigned an owner while
+      // the records were being counted, and that owner must not be overwritten.
+      if (readLocalOwnerMarker() === null) storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
     }
     return;
   }
-  await clearLocalUserData();
+  await wipeLocalUserData();
   storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
 }
 
