@@ -124,6 +124,8 @@ describe('Local-Only Mode boot bypass, settings re-auth, and UI gating', () => {
 
     await act(async () => {
       fireEvent.click(bypassBtn);
+      // Starting the anonymous diary reads IndexedDB (empty-diary check), which settles outside fake timers.
+      await vi.waitFor(() => expect(isUserLocalOnly()).toBe(true));
     });
 
     expect(isUserLocalOnly()).toBe(true);

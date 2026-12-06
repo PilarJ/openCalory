@@ -50,6 +50,8 @@ export function AccountAuthCard({
   const [syncAccessKey, setSyncAccessKey] = useState('');
   const [needsSyncKey, setNeedsSyncKey] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Shown when registering already created the account but the diary needs a decision first. */
+  const [notice, setNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   /** Device-only diary records signing in would delete (awaiting confirmation). */
   const [pendingLoss, setPendingLoss] = useState<{
@@ -88,6 +90,7 @@ export function AccountAuthCard({
     });
     setIsSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
       await previousDone; // an older attempt may still be signing out / switching the diary
       if (isStale()) return;
@@ -142,7 +145,14 @@ export function AccountAuthCard({
         if (isStale() || records > 0) {
           await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
           if (isStale()) return;
-          // The account exists now: registering again would fail (409).
+          // The account exists now: registering again would fail (409), so the
+          // form switches to sign-in (credentials stay filled) and says why.
+          if (endpoint === 'register') {
+            setMode('login');
+            setNotice(
+              'Your account was created, but you are not signed in yet and your diary on this device is unchanged. Sign in with the same e-mail and password to continue.'
+            );
+          }
           setPendingLoss({ records, anonymous: false, retryMode: 'login' });
           return;
         }
@@ -190,6 +200,7 @@ export function AccountAuthCard({
     apply();
     cancelInFlightSubmit();
     setPendingLoss(null);
+    setNotice(null);
     setIsSubmitting(false);
   };
 
@@ -322,6 +333,12 @@ export function AccountAuthCard({
           onConfirm={() => void submit(true, pendingLoss.retryMode)}
           onCancel={() => setPendingLoss(null)}
         />
+      )}
+
+      {notice && (
+        <p className="text-[11px] text-muted-foreground" role="status" data-testid="account-created-notice">
+          {notice}
+        </p>
       )}
 
       {error && (

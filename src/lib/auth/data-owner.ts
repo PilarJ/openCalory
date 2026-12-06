@@ -74,7 +74,15 @@ export function getLocalAccountOwner(): string | null {
  * account owner is kept.
  */
 export async function startAnonymousLocalData(): Promise<void> {
-  if (getLocalAccountOwner() === null) return;
+  if (getLocalAccountOwner() === null) {
+    // Single-user era diary: keep it unmarked so the first admin can still
+    // inherit it. An empty diary has nothing to inherit, so entries added from
+    // now on are marked as anonymous.
+    if (readLocalOwnerMarker() === null && (await countDiaryRecords()) === 0) {
+      storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
+    }
+    return;
+  }
   await clearLocalUserData();
   storage()?.setItem(DATA_OWNER_KEY, ANONYMOUS_LOCAL_OWNER);
 }

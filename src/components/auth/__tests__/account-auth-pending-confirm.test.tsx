@@ -110,8 +110,10 @@ describe('AccountAuthCard: a pending data-loss confirmation', () => {
     await screen.findByTestId('device-data-loss-confirm');
     const callsBefore = authCalls(fetchMock).length;
 
+    // After registering the account already exists, so the form has switched to sign-in (#7).
+    const switchesToRegister = mode === 'login' || owner === 'none';
     fireEvent.click(
-      screen.getByRole('button', { name: mode === 'register' ? 'I already have an account' : 'Create an account' })
+      screen.getByRole('button', { name: switchesToRegister ? 'Create an account' : 'I already have an account' })
     );
 
     await waitFor(() => expect(screen.queryByTestId('device-data-loss-confirm')).toBeNull());

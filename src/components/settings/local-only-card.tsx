@@ -19,12 +19,17 @@ export function LocalOnlyCard() {
   const [isCheckingSession, setIsCheckingSession] = useState(false);
   /** Anonymous diary records leaving Local-Only Mode would delete (awaiting confirmation). */
   const [pendingLoss, setPendingLoss] = useState<number | null>(null);
+  /** The diary check failed: Local-Only Mode and the diary stay as they were. */
+  const [checkFailed, setCheckFailed] = useState(false);
 
   const leaveLocalOnly = async (discardAnonymousDiary: boolean) => {
     setIsCheckingSession(true);
+    setCheckFailed(false);
     try {
       const result = await leaveLocalOnlyMode({ discardAnonymousDiary });
       setPendingLoss(result.left ? null : result.deviceOnlyRecords);
+    } catch {
+      setCheckFailed(true);
     } finally {
       setIsCheckingSession(false);
     }
@@ -124,6 +129,26 @@ export function LocalOnlyCard() {
           ? "Your server deployment enforces LOCAL_ONLY=true. Cloud Sync, AI vision scanning, and Apple Health endpoints are disabled while all food logs, recipes, and weigh-ins stay locally in IndexedDB."
           : "Stores all food logs, custom recipes, and weigh-ins strictly in your browser with Cloud Sync, AI scanning, and Apple Health shortcuts hidden."}
       </p>
+
+      {checkFailed && (
+        <div
+          role="alert"
+          data-testid="local-only-check-failed"
+          className="rounded-xl border border-border/60 bg-surface-sub/80 p-3 text-xs text-foreground space-y-2"
+        >
+          <p>
+            Could not check your local diary, so Local-Only Mode stays on and nothing was deleted.
+          </p>
+          <button
+            type="button"
+            disabled={isCheckingSession}
+            onClick={() => void leaveLocalOnly(false)}
+            className="touch-target rounded-full border border-border px-3 py-1.5 font-semibold disabled:opacity-60"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {pendingLoss !== null && (
         <DeviceDataLossConfirm

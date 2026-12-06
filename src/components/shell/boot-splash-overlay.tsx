@@ -19,6 +19,8 @@ export interface BootSplashOverlayProps {
   localOnlyLoss?: number | null;
   onConfirmLocalOnlyLoss?: () => void;
   onCancelLocalOnlyLoss?: () => void;
+  /** The diary check failed; shown with a retry (the continue button). */
+  localOnlyError?: boolean;
 }
 
 /**
@@ -37,6 +39,7 @@ export function BootSplashOverlay({
   localOnlyLoss = null,
   onConfirmLocalOnlyLoss,
   onCancelLocalOnlyLoss,
+  localOnlyError = false,
 }: BootSplashOverlayProps) {
   const accountsEnabled = useLoggerStore((s) => s.accountsEnabled);
   if (!visible) return null;
@@ -213,14 +216,25 @@ export function BootSplashOverlay({
                     onCancel={() => onCancelLocalOnlyLoss?.()}
                   />
                 ) : (
+                <>
+                {localOnlyError && (
+                  <p
+                    role="alert"
+                    data-testid="boot-local-only-error"
+                    className="text-[11px] leading-relaxed text-center text-foreground"
+                  >
+                    Could not check your local diary, so nothing was changed and the app stays locked. Try again.
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={onContinueLocalOnly}
                   className="touch-target tactile-press w-full py-2.5 px-4 rounded-full liquid-pill-glass text-xs font-semibold text-foreground hover:bg-surface-sub/80 flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 >
                   <HardDrive className="w-3.5 h-3.5 text-foreground/80 shrink-0" aria-hidden="true" />
-                  <span>Continue in Local-Only Mode</span>
+                  <span>{localOnlyError ? "Retry Local-Only Mode" : "Continue in Local-Only Mode"}</span>
                 </button>
+                </>
                 )}
                 <p className="text-[11px] leading-relaxed text-center text-muted-foreground">
                   Stores everything on this device with Cloud Sync &amp; AI hidden. Server endpoints stay locked behind the passphrase. You can change this anytime in Settings.

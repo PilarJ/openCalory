@@ -13,6 +13,7 @@ import {
   countRecordsLostByRegistering,
   DATA_OWNER_KEY,
   ensureLocalDataOwner,
+  startAnonymousLocalData,
 } from '../data-owner';
 
 const admin = { id: 'u-admin', role: 'admin' as const };
@@ -37,6 +38,20 @@ describe('local data owner (shared device)', () => {
   beforeEach(async () => {
     window.localStorage.clear();
     await Promise.all(db.tables.map((table) => table.clear()));
+  });
+
+  it('marks a new empty diary as anonymous at the Local-Only gate (#5)', async () => {
+    await startAnonymousLocalData();
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBe(ANONYMOUS_LOCAL_OWNER);
+  });
+
+  it('keeps a non-empty legacy diary unmarked so the admin can still inherit it (#5)', async () => {
+    await seedDiary('legacy');
+    await startAnonymousLocalData();
+    expect(window.localStorage.getItem(DATA_OWNER_KEY)).toBeNull();
+    expect(await db.foodLogs.count()).toBe(1);
+    expect(await ensureLocalDataOwner(admin)).toBe(false);
+    expect(await db.foodLogs.count()).toBe(1);
   });
 
   it('lets the admin inherit legacy single-user data on first sign-in', async () => {

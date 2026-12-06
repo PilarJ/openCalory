@@ -121,6 +121,39 @@ describe("AccountAuthCard: registering over another account's unsynced diary", (
 });
 
 describe('AccountAuthCard: registering over unsynced single-user (no owner) data', () => {
+  it('cancel keeps the diary, switches to sign-in and explains the account exists (#7)', async () => {
+    await seedDiary(null);
+    const { fetchMock } = stubServer();
+    render(<AccountAuthCard initialMode="register" />);
+    register();
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+
+    expect(await screen.findByTestId('account-created-notice')).toHaveTextContent(/account was created/i);
+    expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled();
+    expect(await db.foodLogs.count()).toBe(1);
+    expect(calls(fetchMock, '/api/auth/register')).toHaveLength(1);
+  });
+
+  it('a failed sign-in after confirming stays in sign-in mode, not Create account (#7)', async () => {
+    await seedDiary(null);
+    const { fetchMock } = stubServer();
+    render(<AccountAuthCard initialMode="register" />);
+    register();
+    const confirm = await screen.findByRole('button', { name: 'Delete and sign in' });
+    const original = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes('/api/auth/login')
+        ? new Response(JSON.stringify({ ok: false, error: 'Temporary failure' }), { status: 503 })
+        : original(input, init)
+    );
+    fireEvent.click(confirm);
+
+    expect(await screen.findByText('Temporary failure')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Create account' })).toBeNull();
+    expect(await db.foodLogs.count()).toBe(1);
+  });
+
   // Whether a new account inherits this data depends on its role, which only
   // the server knows, so the prompt can only come after the account exists.
   it('confirming signs in to the account just created instead of registering again', async () => {

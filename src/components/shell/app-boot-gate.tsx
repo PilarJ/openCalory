@@ -47,6 +47,8 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
   );
   /** Records "Continue in Local-Only Mode" would delete, awaiting confirmation. */
   const [localOnlyLoss, setLocalOnlyLoss] = useState<number | null>(null);
+  /** The diary check or wipe failed while continuing in Local-Only Mode. */
+  const [localOnlyError, setLocalOnlyError] = useState(false);
   const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const isMountedRef = useRef(true);
 
@@ -246,6 +248,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
   }, [revealLocalData]);
 
   const continueLocalOnly = useCallback(async (confirmedLoss: boolean) => {
+    setLocalOnlyError(false);
     try {
       // Records only on this device would be lost: explain and let the user cancel.
       if (!confirmedLoss) {
@@ -258,7 +261,9 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
       // Without sign-in, another account's diary must not be shown: start empty.
       await startAnonymousLocalData();
     } catch {
-      return; // Stay locked rather than reveal data that could not be wiped.
+      // Stay locked rather than reveal data that could not be wiped, and say so.
+      setLocalOnlyError(true);
+      return;
     }
     setLocalOnlyLoss(null);
     setUserLocalOnly(true);
@@ -292,6 +297,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         localOnlyLoss={localOnlyLoss}
         onConfirmLocalOnlyLoss={handleConfirmLocalOnlyLoss}
         onCancelLocalOnlyLoss={handleCancelLocalOnlyLoss}
+        localOnlyError={localOnlyError}
       />
       {shouldRenderPage ? (
         <div

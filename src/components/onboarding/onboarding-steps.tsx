@@ -68,6 +68,7 @@ export interface OnboardingStepWelcomeProps {
   isLocalOnly: boolean;
   isLockedByServer: boolean;
   isCheckingLocalOnly?: boolean;
+  localOnlyNotice?: { text: string; canRetry: boolean } | null;
   allowOnlineFoodSearch: boolean;
   onSelectUnitSystem: (unit: UnitSystem) => void;
   onSetLocalOnly: (enabled: boolean) => void;
@@ -81,6 +82,7 @@ export function OnboardingStepWelcome({
   isLocalOnly,
   isLockedByServer,
   isCheckingLocalOnly = false,
+  localOnlyNotice = null,
   allowOnlineFoodSearch,
   onSelectUnitSystem,
   onSetLocalOnly,
@@ -251,6 +253,26 @@ export function OnboardingStepWelcome({
               </p>
             </motion.button>
           </div>
+
+          {localOnlyNotice ? (
+            <div
+              role="alert"
+              data-testid="onboarding-local-only-notice"
+              className="rounded-2xl bg-surface-sub/70 border border-border/60 p-3 text-xs text-foreground space-y-2"
+            >
+              <p>{localOnlyNotice.text}</p>
+              {localOnlyNotice.canRetry ? (
+                <button
+                  type="button"
+                  disabled={isCheckingLocalOnly}
+                  onClick={() => onSetLocalOnly(false)}
+                  className="touch-target rounded-full border border-border px-3 py-1.5 font-semibold disabled:opacity-60"
+                >
+                  Retry
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
           {isLocalOnly ? (
             <motion.label

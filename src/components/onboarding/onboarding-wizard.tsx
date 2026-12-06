@@ -122,6 +122,8 @@ export function OnboardingWizard({
   const [showQuickTweak, setShowQuickTweak] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isCheckingSyncSession, setIsCheckingSyncSession] = useState(false);
+  /** Why leaving Local-Only Mode did not happen (needs a decision, or the diary check failed). */
+  const [localOnlyNotice, setLocalOnlyNotice] = useState<{ text: string; canRetry: boolean } | null>(null);
 
   const hasNativeShowModal =
     typeof HTMLDialogElement !== 'undefined' &&
@@ -243,6 +245,7 @@ export function OnboardingWizard({
 
   const handleSetLocalOnly = async (enabled: boolean) => {
     if (isLockedByServer || isCheckingSyncSession) return;
+    setLocalOnlyNotice(null);
     if (enabled) {
       setLocalOnly(true);
       useLoggerStore.getState().setSyncAuthLocked(false);
@@ -253,8 +256,19 @@ export function OnboardingWizard({
     setIsCheckingSyncSession(true);
     try {
       // Refuses (and keeps Local-Only Mode) when that would delete an anonymous
-      // diary; the Settings card explains and asks in that case.
-      await leaveLocalOnlyMode();
+      // diary; the Settings card asks for the explicit decision.
+      const result = await leaveLocalOnlyMode();
+      if (!result.left) {
+        setLocalOnlyNotice({
+          text: `Standard Mode was not entered: the diary you started without an account has ${result.deviceOnlyRecords} record${result.deviceOnlyRecords === 1 ? '' : 's'} that Standard Mode would delete. Local-Only Mode stays on and nothing was deleted. Decide in Settings → Local-Only Mode (export a backup first if you want to keep it).`,
+          canRetry: false,
+        });
+      }
+    } catch {
+      setLocalOnlyNotice({
+        text: 'Could not check your local diary, so Local-Only Mode stays on and nothing was deleted.',
+        canRetry: true,
+      });
     } finally {
       setIsCheckingSyncSession(false);
     }
@@ -666,6 +680,7 @@ export function OnboardingWizard({
                   isLocalOnly={isLocalOnly}
                   isLockedByServer={isLockedByServer}
                   isCheckingLocalOnly={isCheckingSyncSession}
+                  localOnlyNotice={localOnlyNotice}
                   allowOnlineFoodSearch={allowOnlineFoodSearch}
                   onSelectUnitSystem={handleSelectUnitSystem}
                   onSetLocalOnly={(enabled) => void handleSetLocalOnly(enabled)}
