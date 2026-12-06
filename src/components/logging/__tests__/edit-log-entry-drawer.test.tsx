@@ -506,6 +506,39 @@ describe('EditLogEntryDrawer & Notes Display', () => {
     expect(restored?.updatedAt).toBeGreaterThanOrEqual(saved?.updatedAt ?? Infinity);
   });
 
+  it('does not let Undo overwrite a newer change synced in while the toast was open', async () => {
+    const entry = makeEntry({ id: 'e-sync', calories: 100, protein: 5, carbs: 10, fat: 2, fiber: 1 });
+    await db.foodLogs.put(entry);
+
+    render(<EditLogEntryDrawer entry={entry} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/note/i), { target: { value: 'edited offline' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+
+    await waitFor(async () => {
+      expect((await db.foodLogs.get('e-sync'))?.note).toBe('edited offline');
+    });
+    const saved = await db.foodLogs.get('e-sync');
+
+    // A browser sync / MCP edit lands while the Undo toast is still visible.
+    const synced = {
+      ...saved!,
+      amount: 777,
+      note: 'from another device',
+      updatedAt: (saved?.updatedAt ?? 0) + 1000,
+    };
+    await db.foodLogs.put(synced);
+
+    const toast = useLoggerStore.getState().undoToast;
+    await act(async () => {
+      await toast?.onUndo();
+    });
+
+    const after = await db.foodLogs.get('e-sync');
+    expect(after?.amount).toBe(777);
+    expect(after?.note).toBe('from another device');
+    expect(after?.updatedAt).toBe(synced.updatedAt);
+  });
+
   it('resets local form state when switching entry prop and closes on Escape', () => {
     const onClose = vi.fn();
     const entryA = makeEntry({ id: 'a', name: 'Entry A', amount: 100, note: 'Note A' });

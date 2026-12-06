@@ -608,9 +608,15 @@ function EditLogEntryContent({
       showUndoToast({
         message: `Updated ${updated.name}`,
         onUndo: async () => {
-          await db.foodLogs.put({
-            ...previousSnapshot,
-            updatedAt: nextUpdatedAt(updated),
+          // Only undo if the row is still the version this edit wrote; a sync or MCP edit
+          // that landed meanwhile is newer and must not be replaced by the stale snapshot.
+          await db.transaction('rw', db.foodLogs, async () => {
+            const current = await db.foodLogs.get(updated.id);
+            if (!current || current.updatedAt !== updated.updatedAt) return;
+            await db.foodLogs.put({
+              ...previousSnapshot,
+              updatedAt: nextUpdatedAt(updated),
+            });
           });
         },
       });
