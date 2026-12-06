@@ -1,6 +1,6 @@
 # Testing instance on srv (manage_repos, branch `testing`). Deployed only by update.sh/install.sh, which insist on
-# the compose project `opencalory-testing`. Everything stateful is project-scoped (named volume, no host bind,
-# no external volume), so nothing is shared with production (opencalory-deploy, container opencalory-web).
+# the compose project `opencalory-testing` (dispatcher: openCalory-testing) and container `openCalory-web-testing`.
+# Everything stateful is project-scoped (named volume, no host bind, no external volume), so nothing is shared with production (opencalory-deploy, container opencalory-web).
 # No AI, food-API, Turso, Telegram or SMTP settings are passed on purpose: those features stay off.
 services:
   opencalory-testing:
@@ -8,13 +8,16 @@ services:
       context: .
       dockerfile: Dockerfile
     image: opencalory-testing
-    container_name: opencalory-testing
+    container_name: ${INSTANCE_CONTAINER:?run via install.sh/update.sh}
     restart: unless-stopped
     # Loopback only; the tunnel/host proxy reaches it at 127.0.0.1.
     ports:
       - "127.0.0.1:${INSTANCE_PORT:?run via install.sh/update.sh}:3000"
     environment:
       APP_INSTANCE: testing
+      # Server-enforced: sync, AI and shortcut routes answer 403, so holders of the shared Basic Auth login
+      # cannot share the legacy sync identity in the instance database.
+      LOCAL_ONLY: "true"
       BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env}
       BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?set BASIC_AUTH_PASSWORD in .env}
       TURSO_DATABASE_URL: file:/app/data/opencalory.db

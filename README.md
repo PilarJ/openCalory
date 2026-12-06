@@ -366,17 +366,17 @@ by PilarJ/opencalory-deploy on `opencalory.pilarj.cz`, which this setup does not
 | | testing |
 |---|---|
 | manifest | `.deploys.yml` (`testing` instance; `main` is listed only to hold the domain) |
-| domain | `opencalory.pilarj.cz`, held by `main` for now, so testing runs without a public address until `domain:` is removed from `main` (a decision for Jakub) |
+| domain | `opencalory.pilarj.cz`, held by `main` for now, so testing runs without a public address. Handing this origin to testing is not allowed (browser IndexedDB and service-worker scope follow the origin); testing needs a dedicated hostname first, and `install.sh` refuses to register `opencalory.pilarj.cz` for it (a decision for Jakub) |
 | port | `21180`, published on `127.0.0.1` only (registered in server-tools `tunnel/ports.md`) |
-| compose | `docker-compose.testing.yml`, project and container `opencalory-testing`, own named volume `data` (SQLite), no host bind |
-| scripts | `install.sh`/`update.sh` refuse any instance other than `testing` and any compose project other than `opencalory-testing` |
+| compose | `docker-compose.testing.yml`, project `opencalory-testing` and container `openCalory-web-testing` (the names manage_repos derives from the repo name; scripts compare case-insensitively), own named volume `data` (SQLite), no host bind |
+| scripts | `install.sh`/`update.sh` refuse any instance other than `testing`, any compose project other than `opencalory-testing` and any container other than `openCalory-web-testing` |
 | access | HTTP Basic Auth in `src/proxy.ts` (`src/lib/testing-gate.ts`), shared testing login `pilartest`; 503 when credentials are missing; `X-Robots-Tag: noindex, nofollow` |
 | env | checkout `.env` with only `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` (see `.env.testing.example`) |
-| external services | none: no `AI_*`, food-API keys, Turso, `SYNC_ACCESS_KEY` or `SHORTCUT_API_KEY` are passed, so AI scan, cloud sync and shortcuts stay off |
+| external services | none: no `AI_*`, food-API keys, Turso, `SYNC_ACCESS_KEY` or `SHORTCUT_API_KEY` are passed, and `LOCAL_ONLY=true` is set, so AI scan, cloud sync and shortcuts answer 403 |
 | backups | none, the data is disposable |
 
 The gate is active only when `APP_INSTANCE=testing` (set by the testing compose file); local dev and production are unaffected.
-When the instance takes over a public domain, set `OPENCALORY_PUBLIC_ORIGIN=https://<domain>` in the checkout `.env`.
+Once testing has its own dedicated public hostname, set `OPENCALORY_PUBLIC_ORIGIN=https://<hostname>` in the checkout `.env`.
 
 ## Development & Testing
 
