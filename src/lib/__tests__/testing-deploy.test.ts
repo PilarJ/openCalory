@@ -75,7 +75,7 @@ describe("testing instance deploy files", () => {
     chmodSync(path.join(bin, "docker"), 0o755);
     for (const [project, container] of [["openCalory-testing", "openCalory-web-testing"], ["opencalory-testing", "opencalory-web-testing"]]) {
       const res = spawnSync("bash", [path.join(root, "update.sh")], {
-        env: { PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: project, INSTANCE_CONTAINER: container, INSTANCE_PORT: "21180" },
+        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: project, INSTANCE_CONTAINER: container, INSTANCE_PORT: "21180" },
         encoding: "utf8",
       });
       expect(res.status, res.stderr).toBe(0);
@@ -94,7 +94,7 @@ describe("testing instance deploy files", () => {
     }
     const run = (domain: string) =>
       spawnSync("bash", [path.join(root, "install.sh")], {
-        env: { PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain },
+        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain },
         encoding: "utf8",
       });
     const prod = run("opencalory.pilarj.cz");
