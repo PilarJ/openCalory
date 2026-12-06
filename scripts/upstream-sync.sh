@@ -133,7 +133,11 @@ fi
     total_files=$(printf '%s\n' "$conflict_files" | wc -l | tr -d ' ')
     if [ "$total_files" -gt 100 ]; then echo "- ... and $((total_files - 100)) more"; fi
     echo
-    echo "The branch holds no conflict markers (upstream tip, or a previous manual resolution plus newer upstream commits)."
+    if [ "$missing_upstream" = true ]; then
+      echo "The branch holds no conflict markers; the upstream commits listed above are not merged into it yet."
+    else
+      echo "The branch holds the upstream tip and no conflict markers."
+    fi
     echo "Resolve: \`git fetch origin && git checkout ${BRANCH} && git merge origin/${BASE_BRANCH}\`, fix the files, push."
   else
     echo "Merges cleanly into \`${BASE_BRANCH}\`."

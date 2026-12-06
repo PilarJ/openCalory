@@ -119,6 +119,8 @@ check "resolution-collision: body lists a.txt" "$(grep -c '^- `a.txt`$' "$F/body
 check "resolution-collision: resolution kept" "$(fbranch)" "$resolved"
 check "resolution-collision: missing commit flagged" "$(grep -c "not on the branch yet" "$F/body.md")" 1
 check "resolution-collision: commit listed" "$(grep -c "^- $missing " "$F/body.md")" 1
+check "resolution-collision: generic text does not claim upstream is on the branch" "$(grep -c "holds the upstream tip\|plus newer upstream" "$F/body.md")" 0
+check "resolution-collision: generic text says upstream is not merged" "$(grep -c "no conflict markers.*not merged" "$F/body.md")" 1
 
 # 8b) existing branch already holds upstream tip but is unresolved (re-run, nothing new)
 fx b; frun >/dev/null; tip=$(fbranch)
@@ -126,6 +128,8 @@ out=$(frun)
 check "rerun-unresolved: conflict=true" "$(echo "$out" | grep '^conflict=')" "conflict=true"
 check "rerun-unresolved: body lists a.txt" "$(grep -c '^- `a.txt`$' "$F/body.md")" 1
 check "rerun-unresolved: branch unchanged" "$(fbranch)" "$tip"
+check "rerun-unresolved: generic text says branch holds upstream tip" "$(grep -c "holds the upstream tip and no conflict markers" "$F/body.md")" 1
+check "rerun-unresolved: nothing flagged missing" "$(grep -c "not on the branch yet" "$F/body.md")" 0
 
 # 8c) partial: unresolved branch + a clean new upstream commit merged on top -> still conflict
 fx c; frun >/dev/null; tip=$(fbranch)
