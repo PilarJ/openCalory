@@ -613,9 +613,16 @@ function EditLogEntryContent({
           await db.transaction('rw', db.foodLogs, async () => {
             const current = await db.foodLogs.get(updated.id);
             if (!current || current.updatedAt !== updated.updatedAt) return;
+            const revertedAt = nextUpdatedAt(updated);
             await db.foodLogs.put({
               ...previousSnapshot,
-              updatedAt: nextUpdatedAt(updated),
+              updatedAt: revertedAt,
+              // The local copy may lag behind the server, which repeats this version check.
+              revert: {
+                at: revertedAt,
+                from: updated.updatedAt!,
+                base: Math.max(entry.updatedAt ?? 0, entry.createdAt),
+              },
             });
           });
         },

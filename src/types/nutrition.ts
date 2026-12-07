@@ -57,6 +57,11 @@ export interface FoodLogEntry {
   note?: string;
   createdAt: number;
   updatedAt?: number;
+  /**
+   * Marks a row written by Undo, so the server applies it only over the version it reverts.
+   * Active while `at` equals `updatedAt`; any later write makes it inert.
+   */
+  revert?: { at: number; from: number; base: number };
 }
 
 export interface FoodServingOption {

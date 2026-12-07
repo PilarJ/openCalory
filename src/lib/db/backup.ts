@@ -53,6 +53,8 @@ export const FoodLogEntrySchema = z.object({
   createdAt: z.number(),
   /** Set by server-side edits (MCP) so sync merge can tell a newer version from a stale copy. */
   updatedAt: z.number().optional(),
+  /** Undo precondition, see FoodLogEntry.revert. Must survive parsing for offline pushes. */
+  revert: z.object({ at: z.number(), from: z.number(), base: z.number() }).optional(),
 });
 
 export const FoodServingOptionSchema = z.object({

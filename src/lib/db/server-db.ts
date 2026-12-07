@@ -515,6 +515,13 @@ function getRecordTimestamp(item: {
   return Math.max(item.updatedAt ?? 0, item.createdAt ?? 0, item.pinnedAt ?? 0);
 }
 
+function activeRevert(item: {
+  updatedAt?: number;
+  revert?: FoodLogEntry['revert'];
+}): FoodLogEntry['revert'] {
+  return item.revert && item.revert.at === item.updatedAt ? item.revert : undefined;
+}
+
 function buildPreparedPut(
   ownerId: string,
   table: CentralTableName,
@@ -523,19 +530,49 @@ function buildPreparedPut(
   switch (table) {
     case 'foodLogs': {
       const item = FoodLogEntrySchema.parse(rawItem);
+      const args = [
+        ownerId,
+        item.id,
+        item.date,
+        item.mealSlot ?? 'log',
+        item.foodId,
+        item.createdAt,
+        JSON.stringify(item),
+      ];
+      const revert = activeRevert(item);
+      if (!revert) {
+        return {
+          id: item.id,
+          stmt: {
+            sql: `INSERT OR REPLACE INTO food_logs (user_id, id, date, meal_slot, food_id, created_at, data)
+                  VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            args,
+          },
+        };
+      }
+      // Undo: write nothing if the entry was edited or deleted after the version being undone.
       return {
         id: item.id,
         stmt: {
           sql: `INSERT OR REPLACE INTO food_logs (user_id, id, date, meal_slot, food_id, created_at, data)
-                VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                SELECT ?, ?, ?, ?, ?, ?, ?
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM food_logs WHERE user_id = ? AND id = ?
+                    AND MAX(COALESCE(json_extract(data, '$.updatedAt'), 0), created_at) > ?
+                    AND MAX(COALESCE(json_extract(data, '$.updatedAt'), 0), created_at) NOT IN (?, ?)
+                ) AND NOT EXISTS (
+                  SELECT 1 FROM tombstones WHERE user_id = ? AND id = ? AND deleted_at > ?
+                )`,
           args: [
+            ...args,
             ownerId,
             item.id,
-            item.date,
-            item.mealSlot ?? 'log',
-            item.foodId,
-            item.createdAt,
-            JSON.stringify(item),
+            revert.base,
+            revert.from,
+            revert.at,
+            ownerId,
+            `foodLogs:${item.id}`,
+            revert.base,
           ],
         },
       };
@@ -963,10 +1000,19 @@ export async function applyTableMutation(
       for (const rawItem of values) {
         const prepared = buildPreparedPut(ownerId, input.table, rawItem);
         stmts.push(prepared.stmt);
-        stmts.push({
-          sql: 'DELETE FROM tombstones WHERE user_id = ? AND id = ?',
-          args: [ownerId, `${input.table}:${prepared.id}`],
-        });
+        // A rejected Undo of a deleted food log must leave the tombstone in place.
+        stmts.push(
+          input.table === 'foodLogs'
+            ? {
+                sql: `DELETE FROM tombstones WHERE user_id = ? AND id = ?
+                      AND EXISTS (SELECT 1 FROM food_logs WHERE user_id = ? AND id = ?)`,
+                args: [ownerId, `foodLogs:${prepared.id}`, ownerId, prepared.id],
+              }
+            : {
+                sql: 'DELETE FROM tombstones WHERE user_id = ? AND id = ?',
+                args: [ownerId, `${input.table}:${prepared.id}`],
+              }
+        );
       }
     }
 
@@ -1137,6 +1183,11 @@ export async function syncCentralTables(
           const rowTs = getRecordTimestamp(incomingRow);
 
           if (tomb && rowTs < tomb.deletedAt) {
+            continue;
+          }
+          // An Undo is stamped later than a deletion it never saw; the deletion still wins.
+          const revert = tableName === 'foodLogs' ? activeRevert(incomingRow as FoodLogEntry) : undefined;
+          if (tomb && revert && tomb.deletedAt > revert.base) {
             continue;
           }
           if (tomb && rowTs >= tomb.deletedAt) {

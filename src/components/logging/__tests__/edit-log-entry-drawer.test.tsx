@@ -506,6 +506,30 @@ describe('EditLogEntryDrawer & Notes Display', () => {
     expect(restored?.updatedAt).toBeGreaterThanOrEqual(saved?.updatedAt ?? Infinity);
   });
 
+  it('sends the undone version with Undo so the server can reject it if its row moved on', async () => {
+    const entry = makeEntry({ id: 'e-cas', calories: 100, protein: 5, carbs: 10, fat: 2, fiber: 1 });
+    await db.foodLogs.put(entry);
+
+    render(<EditLogEntryDrawer entry={entry} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/note/i), { target: { value: 'edited' } });
+    fireEvent.click(screen.getByRole('button', { name: /save changes/i }));
+    await waitFor(async () => {
+      expect((await db.foodLogs.get('e-cas'))?.note).toBe('edited');
+    });
+    const saved = await db.foodLogs.get('e-cas');
+
+    await act(async () => {
+      await useLoggerStore.getState().undoToast?.onUndo();
+    });
+
+    const after = await db.foodLogs.get('e-cas');
+    expect(after?.revert).toEqual({
+      at: after?.updatedAt,
+      from: saved?.updatedAt,
+      base: Math.max(entry.updatedAt ?? 0, entry.createdAt),
+    });
+  });
+
   it('does not let Undo overwrite a newer change synced in while the toast was open', async () => {
     const entry = makeEntry({ id: 'e-sync', calories: 100, protein: 5, carbs: 10, fat: 2, fiber: 1 });
     await db.foodLogs.put(entry);
