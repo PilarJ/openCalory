@@ -19,6 +19,7 @@ import {
   getServerDbStatus,
   resetServerDbForTests,
   syncCentralTables,
+  LEGACY_OWNER_ID,
 } from '../server-db';
 import { GET as syncGetRoute, POST as syncPostRoute } from '@/app/api/db/sync/route';
 import {
@@ -108,55 +109,54 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       const log1 = makeLog('log-1', 'Oats');
       const log2 = makeLog('log-2', 'Eggs');
 
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'foodLogs',
         op: 'put',
         values: [log1, log2],
       });
 
-      let state = await getAllCentralTables();
+      let state = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(state.counts.foodLogs).toBe(2);
 
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'foodLogs',
         op: 'delete',
         keys: ['log-1'],
       });
 
-      state = await getAllCentralTables();
+      state = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(state.counts.foodLogs).toBe(1);
       expect(state.tables.foodLogs[0].id).toBe('log-2');
 
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'foodLogs',
         op: 'clear',
       });
 
-      state = await getAllCentralTables();
+      state = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(state.counts.foodLogs).toBe(0);
     });
 
     it('prevents unconfigured seed goals (updatedAt: 0) from overwriting customized goals', async () => {
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'userGoals',
         op: 'put',
         values: [makeGoals(2600, 1700005000000)],
       });
 
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'userGoals',
         op: 'put',
         values: [makeGoals(2000, 0)],
       });
 
-      const state = await getAllCentralTables();
+      const state = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(state.tables.userGoals).toHaveLength(1);
       expect(state.tables.userGoals[0].dailyCalories).toBe(2600);
     });
 
     it('supports merge (with updatedAt resolution) and replace sync modes', async () => {
-      await syncCentralTables(
-        {
+      await syncCentralTables(LEGACY_OWNER_ID, {
           foodLogs: [makeLog('log-a', 'Rice')],
           foodsCache: [],
           customRecipes: [],
@@ -166,8 +166,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       );
 
       // Merge with stale userGoals (updatedAt: 0) and a new log
-      const merged = await syncCentralTables(
-        {
+      const merged = await syncCentralTables(LEGACY_OWNER_ID, {
           foodLogs: [makeLog('log-b', 'Salmon')],
           foodsCache: [],
           customRecipes: [],
@@ -180,8 +179,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       expect(merged.tables.userGoals[0].dailyCalories).toBe(2400);
 
       // Replace wipes existing logs and replaces userGoals
-      const replaced = await syncCentralTables(
-        {
+      const replaced = await syncCentralTables(LEGACY_OWNER_ID, {
           foodLogs: [makeLog('log-c', 'Greek Yogurt')],
           foodsCache: [],
           customRecipes: [],
@@ -293,19 +291,19 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       await db.foodLogs.put(makeLog('sync-log-2', 'Blueberries'));
       await flushPendingMutationsForTests();
 
-      let serverSnapshot = await getAllCentralTables();
+      let serverSnapshot = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(serverSnapshot.counts.foodLogs).toBe(2);
 
       // Local delete replicates automatically
       await db.foodLogs.delete('sync-log-1');
       await flushPendingMutationsForTests();
 
-      serverSnapshot = await getAllCentralTables();
+      serverSnapshot = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(serverSnapshot.counts.foodLogs).toBe(1);
       expect(serverSnapshot.tables.foodLogs[0].id).toBe('sync-log-2');
 
       // Simulate another browser adding a log directly on the central server
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'foodLogs',
         op: 'put',
         values: [makeLog('remote-log-3', 'Avocado')],
@@ -377,7 +375,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       const result = await syncWithCentralDb(db);
       expect(result.counts.foodLogs).toBe(2);
 
-      const serverAfter = await getAllCentralTables();
+      const serverAfter = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(serverAfter.tables.foodLogs.map((l) => l.id).sort()).toEqual([
         'off-keep',
         'off-undo',
@@ -387,14 +385,12 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
 
   describe('Turso v2 Schema, Tombstones & SYNC_ACCESS_KEY Auth', () => {
     it('propagates offline delete tombstones without resurrecting rows, clears tombstone on Undo re-put, and prunes >90d tombstones', async () => {
-      await syncCentralTables(
-        { foodLogs: [makeLog('del-1', 'Oats'), makeLog('keep-1', 'Eggs')] },
+      await syncCentralTables(LEGACY_OWNER_ID, { foodLogs: [makeLog('del-1', 'Oats'), makeLog('keep-1', 'Eggs')] },
         'replace'
       );
 
       // Simulate offline delete tombstone newer than createdAt
-      const merged = await syncCentralTables(
-        {
+      const merged = await syncCentralTables(LEGACY_OWNER_ID, {
           foodLogs: [makeLog('keep-1', 'Eggs')],
           tombstones: [
             {
@@ -410,8 +406,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       expect(merged.tables.foodLogs.map((l) => l.id)).toEqual(['keep-1']);
 
       // Stale client still carrying del-1 (older createdAt) must not resurrect it
-      const staleMerge = await syncCentralTables(
-        {
+      const staleMerge = await syncCentralTables(LEGACY_OWNER_ID, {
           foodLogs: [makeLog('del-1', 'Oats')],
         },
         'merge'
@@ -419,18 +414,17 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       expect(staleMerge.tables.foodLogs.map((l) => l.id)).toEqual(['keep-1']);
 
       // Undo restores del-1 with newer put clearing tombstone
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'foodLogs',
         op: 'put',
         values: [{ ...makeLog('del-1', 'Oats'), createdAt: Date.now() + 5000 }],
       });
-      const afterUndo = await getAllCentralTables();
+      const afterUndo = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(afterUndo.tables.foodLogs.map((l) => l.id)).toContain('del-1');
 
       // Prunes tombstones older than 90 days
       const oldTs = Date.now() - 91 * 86_400_000;
-      const pruned = await syncCentralTables(
-        {
+      const pruned = await syncCentralTables(LEGACY_OWNER_ID, {
           tombstones: [
             {
               id: 'foodLogs:ancient-1',
@@ -445,8 +439,8 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       expect(pruned.tables.tombstones).toEqual([]);
     });
 
-    it('persists weightLogs and pinnedFoods and returns latest weight via getLatestWeightLog()', async () => {
-      expect(await getLatestWeightLog()).toBeNull();
+    it('persists weightLogs and pinnedFoods and returns latest weight via getLatestWeightLog(LEGACY_OWNER_ID)', async () => {
+      expect(await getLatestWeightLog(LEGACY_OWNER_ID)).toBeNull();
 
       const older: WeightLogEntry = {
         id: 'w-1',
@@ -495,7 +489,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       );
       expect(pinMutRes.status).toBe(200);
 
-      const latest = await getLatestWeightLog();
+      const latest = await getLatestWeightLog(LEGACY_OWNER_ID);
       expect(latest?.id).toBe('w-2');
       expect(latest?.weightKg).toBe(76.5);
     });
@@ -520,16 +514,16 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
         updatedAt: 2000,
       };
 
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'weightLogs',
         op: 'put',
         values: [sameDayEarlierRecordedNewerCreated, sameDayLaterRecordedEarlierCreated],
       });
 
-      const latestByRecorded = await getLatestWeightLog();
+      const latestByRecorded = await getLatestWeightLog(LEGACY_OWNER_ID);
       expect(latestByRecorded?.id).toBe('w-tie-b');
 
-      const allAfterRecorded = await getAllCentralTables();
+      const allAfterRecorded = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(allAfterRecorded.tables.weightLogs.map((w) => w.id)).toEqual([
         'w-tie-b',
         'w-tie-a',
@@ -555,16 +549,16 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
         updatedAt: 3000,
       };
 
-      await applyTableMutation({
+      await applyTableMutation(LEGACY_OWNER_ID, {
         table: 'weightLogs',
         op: 'put',
         values: [exactTieOlder, exactTieNewer],
       });
 
-      const latestByCreated = await getLatestWeightLog();
+      const latestByCreated = await getLatestWeightLog(LEGACY_OWNER_ID);
       expect(latestByCreated?.id).toBe('w-tie-d');
 
-      const allAfterCreated = await getAllCentralTables();
+      const allAfterCreated = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(allAfterCreated.tables.weightLogs.map((w) => w.id)).toEqual([
         'w-tie-d',
         'w-tie-c',
@@ -932,8 +926,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
     });
 
     it('persists PENDING_REPLACE_SYNC_KEY when importBackupJson(replace) hits 401 or network error and upgrades reconnect sync to mode: replace', async () => {
-      await syncCentralTables(
-        {
+      await syncCentralTables(LEGACY_OWNER_ID, {
           foodLogs: [makeLog('server-stale-1', 'Old Server Pizza'), makeLog('server-stale-2', 'Old Server Soda')],
           foodsCache: [],
           customRecipes: [],
@@ -1000,7 +993,7 @@ describe('Central Database (Turso / libSQL) & Hybrid Dexie Sync', () => {
       expect(localStorage.getItem(PENDING_REPLACE_SYNC_KEY)).toBeNull();
       expect(syncRes.counts.foodLogs).toBe(1);
 
-      const serverAfter = await getAllCentralTables();
+      const serverAfter = await getAllCentralTables(LEGACY_OWNER_ID);
       expect(serverAfter.tables.foodLogs.map((l) => l.id)).toEqual(['backup-only-1']);
       expect(serverAfter.tables.userGoals[0].dailyCalories).toBe(1950);
 

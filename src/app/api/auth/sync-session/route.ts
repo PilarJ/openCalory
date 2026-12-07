@@ -13,6 +13,8 @@ import {
   shouldUseSecureCookie,
 } from '@/lib/auth/request-origin';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
+import { hasAccounts } from '@/lib/auth/accounts';
+import { getRequestUser } from '@/lib/auth/session';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +32,15 @@ export async function GET(request?: Request) {
 }
 
 async function handleGet(request?: Request) {
+  if (await hasAccounts()) {
+    const user = await getRequestUser(request);
+    return NextResponse.json(
+      { authRequired: true, authenticated: Boolean(user), accountsEnabled: true, user },
+      { status: 200, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  // Single-user mode: unchanged response (no accountsEnabled field).
   const authRequired = isSyncAuthConfigured();
   const authenticated = isSyncRequestAuthenticated(request);
 

@@ -6,6 +6,14 @@ import { useLoggerStore } from "@/stores/logger-store";
 import { db } from "@/lib/db/opencalory-db";
 import { isCloudSyncEnabled, syncWithCentralDb } from "@/lib/db/cloud-sync";
 import {
+  countDeviceOnlyRecords,
+  ensureLocalDataOwner,
+  getLocalAccountOwner,
+  isAnonymousLocalDiary,
+  startAnonymousLocalData,
+} from "@/lib/auth/data-owner";
+import type { SignedInAccount } from "@/stores/logger-store";
+import {
   isEnvLocalOnly,
   isLocalOnlyMode,
   setUserLocalOnly,
@@ -37,6 +45,8 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
   const [statusLabel, setStatusLabel] = useState(() =>
     isEnvLocalOnly() ? "Local-Only Mode" : "Checking Cloud Sync..."
   );
+  /** Records "Continue in Local-Only Mode" would delete, awaiting confirmation. */
+  const [localOnlyLoss, setLocalOnlyLoss] = useState<number | null>(null);
   const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const isMountedRef = useRef(true);
 
@@ -74,6 +84,29 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
     [prefersReducedMotion, scheduleTimer]
   );
 
+  /**
+   * Reveals the local workspace only when it belongs to no account or to the
+   * account the server just confirmed (`verifiedUserId`). Otherwise another
+   * account's diary would be shown, and synced, on a shared device: lock and
+   * ask for sign-in instead.
+   */
+  const revealLocalData = useCallback(
+    (confirmedLabel: string, verifiedUserId: string | null = null): boolean => {
+      const owner = getLocalAccountOwner();
+      if (owner === null || owner === verifiedUserId) {
+        revealApp(confirmedLabel);
+        return true;
+      }
+      const store = useLoggerStore.getState();
+      store.setAccountState(true, null);
+      store.setSyncAuthLocked(true);
+      setStatusLabel("Sign-in Required");
+      setPhase("locked");
+      return false;
+    },
+    [revealApp]
+  );
+
   useEffect(() => {
     isMountedRef.current = true;
     const timers = timersRef.current;
@@ -100,6 +133,10 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         }
       };
 
+      // A diary without an account owner only lives in Local-Only Mode: leaving
+      // that mode any other way must not attach (or silently wipe) it.
+      if (isAnonymousLocalDiary() && !isLocalOnlyMode()) setUserLocalOnly(true);
+
       // If Local-Only Mode is active (server env or user preference), skip /api/auth/sync-session
       if (isLocalOnlyMode()) {
         clearTimeout(timeoutId);
@@ -107,7 +144,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         useLoggerStore.getState().setSyncAuthLocked(false);
         await waitMinHold();
         if (!isMountedRef.current) return;
-        revealApp("Local-Only Mode");
+        revealLocalData("Local-Only Mode");
         return;
       }
 
@@ -115,7 +152,7 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
       if (typeof navigator !== "undefined" && navigator.onLine === false) {
         await waitMinHold();
         if (!isMountedRef.current) return;
-        revealApp("Offline · Local Mode");
+        revealLocalData("Offline · Local Mode");
         return;
       }
 
@@ -131,33 +168,57 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
           // Server error or unavailable -> allow local-first access
           await waitMinHold();
           if (!isMountedRef.current) return;
-          revealApp("Local Workspace Ready");
+          revealLocalData("Local Workspace Ready");
           return;
         }
 
         const data = (await res.json()) as {
           authRequired?: boolean;
           authenticated?: boolean;
+          accountsEnabled?: boolean;
+          user?: SignedInAccount | null;
         };
+        const accountsEnabled = data.accountsEnabled === true;
+        const accountUser = accountsEnabled ? (data.user ?? null) : null;
+        useLoggerStore.getState().setAccountState(accountsEnabled, accountUser);
+        // Never show (or sync) another account's local data on a shared device.
+        // Changes the server does not have are not deleted without asking: keep
+        // them and show the sign-in gate, which explains the loss first.
+        const keepsDeviceOnlyRecords =
+          accountUser !== null && (await countDeviceOnlyRecords(accountUser)) > 0;
+        if (accountUser && !keepsDeviceOnlyRecords) await ensureLocalDataOwner(accountUser);
 
         await waitMinHold();
         if (!isMountedRef.current) return;
 
+        if (keepsDeviceOnlyRecords) {
+          const store = useLoggerStore.getState();
+          store.setAccountState(true, null);
+          store.setSyncAuthLocked(true);
+          setStatusLabel("Sign-in Required");
+          setPhase("locked");
+          return;
+        }
+
         if (data.authRequired && !data.authenticated) {
           useLoggerStore.getState().setSyncAuthLocked(true);
-          setStatusLabel("Passphrase Required");
+          setStatusLabel(accountsEnabled ? "Sign-in Required" : "Passphrase Required");
           setPhase("locked");
           return;
         }
 
         useLoggerStore.getState().setSyncAuthLocked(false);
-        revealApp(data.authRequired ? "Cloud Sync Verified" : "Ready");
+        revealLocalData(
+          accountUser ? "Signed In" : data.authRequired ? "Cloud Sync Verified" : "Ready",
+          accountUser?.id ?? null
+        );
       } catch {
         clearTimeout(timeoutId);
         await waitMinHold();
         if (!isMountedRef.current) return;
-        // Network unreachable / timeout -> offline-first local mode
-        revealApp("Offline · Local Mode");
+        // Network unreachable / timeout / owner switch failed -> offline-first
+        // local mode, but only for data that needs no account check.
+        revealLocalData("Offline · Local Mode");
       }
     }
 
@@ -171,21 +232,43 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
       }
       timers.length = 0;
     };
-  }, [bypassInTests, prefersReducedMotion, revealApp, scheduleTimer]);
+  }, [bypassInTests, prefersReducedMotion, revealLocalData, scheduleTimer]);
 
   const handleUnlocked = useCallback(() => {
+    // Account sign-in has already made the local data its own; a passphrase
+    // unlock verifies no account, so account-owned data stays locked.
+    const verifiedUserId = useLoggerStore.getState().accountUser?.id ?? null;
+    if (!revealLocalData("Cloud Sync Verified", verifiedUserId)) return;
     useLoggerStore.getState().setSyncAuthLocked(false);
     if (isCloudSyncEnabled()) {
       void syncWithCentralDb(db).catch(() => {});
     }
-    revealApp("Cloud Sync Verified");
-  }, [revealApp]);
+  }, [revealLocalData]);
 
-  const handleContinueLocalOnly = useCallback(() => {
+  const continueLocalOnly = useCallback(async (confirmedLoss: boolean) => {
+    try {
+      // Records only on this device would be lost: explain and let the user cancel.
+      if (!confirmedLoss) {
+        const loss = await countDeviceOnlyRecords(null);
+        if (loss > 0) {
+          setLocalOnlyLoss(loss);
+          return;
+        }
+      }
+      // Without sign-in, another account's diary must not be shown: start empty.
+      await startAnonymousLocalData();
+    } catch {
+      return; // Stay locked rather than reveal data that could not be wiped.
+    }
+    setLocalOnlyLoss(null);
     setUserLocalOnly(true);
     useLoggerStore.getState().setSyncAuthLocked(false);
     revealApp("Local-Only Mode");
   }, [revealApp]);
+
+  const handleContinueLocalOnly = useCallback(() => continueLocalOnly(false), [continueLocalOnly]);
+  const handleConfirmLocalOnlyLoss = useCallback(() => continueLocalOnly(true), [continueLocalOnly]);
+  const handleCancelLocalOnlyLoss = useCallback(() => setLocalOnlyLoss(null), []);
 
   const shouldRenderPage = phase === "revealing" || phase === "ready";
   const overlayVisible = phase !== "ready";
@@ -206,6 +289,9 @@ export function AppBootGate({ children, forceGate = false }: AppBootGateProps) {
         mode={overlayMode}
         onUnlocked={handleUnlocked}
         onContinueLocalOnly={handleContinueLocalOnly}
+        localOnlyLoss={localOnlyLoss}
+        onConfirmLocalOnlyLoss={handleConfirmLocalOnlyLoss}
+        onCancelLocalOnlyLoss={handleCancelLocalOnlyLoss}
       />
       {shouldRenderPage ? (
         <div

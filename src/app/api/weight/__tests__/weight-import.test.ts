@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   applyTableMutation,
+  LEGACY_OWNER_ID,
   getAllCentralTables,
   resetServerDbForTests,
 } from '@/lib/db/server-db';
@@ -38,7 +39,7 @@ describe('POST /api/weight/import & echo-loop prevention', () => {
 
   beforeEach(async () => {
     resetServerDbForTests();
-    await applyTableMutation({ table: 'weightLogs', op: 'clear' });
+    await applyTableMutation(LEGACY_OWNER_ID, { table: 'weightLogs', op: 'clear' });
   });
 
   afterEach(() => {
@@ -167,7 +168,7 @@ describe('POST /api/weight/import & echo-loop prevention', () => {
       source: 'apple_health',
     });
 
-    const afterFirst = await getAllCentralTables();
+    const afterFirst = await getAllCentralTables(LEGACY_OWNER_ID);
     expect(afterFirst.tables.weightLogs).toHaveLength(1);
     const savedFirst = afterFirst.tables.weightLogs[0];
     expect(savedFirst.id).toBe('w_apple_health_2026-12-01');
@@ -203,7 +204,7 @@ describe('POST /api/weight/import & echo-loop prevention', () => {
     expect(secondBody.weight_kg).toBe(70.6);
     expect(secondBody.source).toBe('apple_health');
 
-    const afterSecond = await getAllCentralTables();
+    const afterSecond = await getAllCentralTables(LEGACY_OWNER_ID);
     expect(afterSecond.tables.weightLogs).toHaveLength(1);
     const savedSecond = afterSecond.tables.weightLogs[0];
     expect(savedSecond.createdAt).toBe(initialCreatedAt);
@@ -267,7 +268,7 @@ describe('POST /api/weight/import & echo-loop prevention', () => {
     });
 
     // 4. When a manual weigh-in also exists earlier that day, default GET returns the manual one (not the newer apple_health import)
-    await applyTableMutation({
+    await applyTableMutation(LEGACY_OWNER_ID, {
       table: 'weightLogs',
       op: 'put',
       values: [

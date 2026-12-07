@@ -7,7 +7,8 @@ import {
   syncCentralTables,
   type CentralTableName,
 } from '@/lib/db/server-db';
-import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { NO_STORE_HEADERS } from '@/lib/auth/sync-auth';
+import { resolveRequestOwner } from '@/lib/auth/session';
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import { runDiagnosedRoute } from '@/lib/server-diagnostics';
 
@@ -98,12 +99,12 @@ async function handleGet(request?: Request) {
   const localOnlyError = requireNotServerLocalOnly();
   if (localOnlyError) return localOnlyError;
 
-  const authError = requireSyncAuth(request);
-  if (authError) return authError;
+  const owner = await resolveRequestOwner(request);
+  if (!owner.ok) return owner.response;
 
   try {
     const status = getServerDbStatus();
-    const data = await getAllCentralTables();
+    const data = await getAllCentralTables(owner.ownerId);
     return NextResponse.json(
       { ok: true, ...status, ...data },
       { status: 200, headers: NO_STORE_HEADERS }
@@ -128,8 +129,8 @@ async function handlePost(request: Request) {
   const localOnlyError = requireNotServerLocalOnly();
   if (localOnlyError) return localOnlyError;
 
-  const authError = requireSyncAuth(request);
-  if (authError) return authError;
+  const owner = await resolveRequestOwner(request);
+  if (!owner.ok) return owner.response;
 
   try {
     const body = (await request.json()) as Record<string, unknown>;
@@ -145,7 +146,7 @@ async function handlePost(request: Request) {
         );
       }
 
-      await applyTableMutation({
+      await applyTableMutation(owner.ownerId, {
         table,
         op,
         values: Array.isArray(body.values) ? body.values : undefined,
@@ -165,7 +166,7 @@ async function handlePost(request: Request) {
     if (body?.action === 'sync') {
       const mode = body.mode === 'replace' ? 'replace' : 'merge';
       const tables = body.tables ?? {};
-      const result = await syncCentralTables(tables, mode);
+      const result = await syncCentralTables(owner.ownerId, tables, mode);
       const status = getServerDbStatus();
 
       return NextResponse.json(

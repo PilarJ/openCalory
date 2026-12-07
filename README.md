@@ -106,7 +106,30 @@ Next.js Server (Route Handlers)
 
 - **Personal / Local Use:** Leave `SYNC_ACCESS_KEY` unset for zero-friction local usage, or enable **Local-Only Mode** in Settings (or `LOCAL_ONLY=true` on your server) to disable all sync, AI, and shortcut API routes (`403 Forbidden`) and keep everything strictly on-device.
 - **Public / Internet-Facing Self-Hosting:** Set `SYNC_ACCESS_KEY` to a strong passphrase. This gates `/api/db/sync` and all `/api/ai/*` endpoints behind either an HMAC-SHA256 signed `HttpOnly` session cookie (30-day TTL, unlocked via the in-app modal or Settings) or an `Authorization: Bearer <SYNC_ACCESS_KEY>` header. When running behind an HTTPS reverse proxy, set `OPENCALORY_PUBLIC_ORIGIN` (e.g., `https://calory.example.com`) so origin checks and `Secure` cookie attributes match your public URL.
-- **iOS Shortcut Endpoints:** `/api/weight/latest` and `/api/weight/import` use an independent Bearer token (`SHORTCUT_API_KEY`) and return `503` if unset.
+- **iOS Shortcut Endpoints:** `/api/weight/latest` and `/api/weight/import` use an independent Bearer token (`SHORTCUT_API_KEY`) and return `503` if unset. Once accounts exist, each user creates a personal token instead (see [Accounts](#accounts-multi-user)).
+- **Accounts (multi-user):** optional e-mail + password accounts with per-user data. See [Accounts](#accounts-multi-user).
+
+### Accounts (multi-user)
+
+An install starts in **single-user mode** and works exactly as before (no login, or the `SYNC_ACCESS_KEY` passphrase). Creating the first account switches the server to multi-user mode:
+
+- **Registration** is open: anyone who can reach the app can create an account (**Settings → Account**, or the sign-in screen). Passwords need at least 10 characters and are stored as bcrypt hashes; the session is an `HttpOnly`, `SameSite=Lax` cookie (`Secure` on HTTPS). Put the app behind an access gate you control (e.g. a Cloudflare Access allowlist) if it is reachable from the internet: **every account can use the AI endpoints** and spend your AI provider credit.
+- **First account = admin.** It takes over all data from the single-user era (diary, goals, weight, recipes) and the browser that already holds that data keeps it. If `SYNC_ACCESS_KEY` is set, the first registration must also enter that passphrase, so a stranger cannot claim the existing data.
+- **Every later account** starts empty and sees only its own diary, goals, weight and settings. `SYNC_ACCESS_KEY` no longer grants access once accounts exist, because it cannot tell users apart.
+- **Admin:** in **Settings → Account** the admin sees all users and can block (signs them out, refuses new sign-ins) or delete them (removes their data).
+- **Apple Health shortcut:** each user creates a personal API token in **Settings → Account** and uses it as `Authorization: Bearer <token>`; `SHORTCUT_API_KEY` only applies in single-user mode.
+- **Shared device:** signing in with a different account removes the previous account's local copy from that browser (it stays on the server); signing out syncs first, then removes it.
+- **Brute-force protection:** failed logins are limited per account (5 per 15 min) and per client address. Set `TRUSTED_PROXY_IP_HEADER` to the header your reverse proxy sets with the real client IP (`cf-connecting-ip` behind Cloudflare); otherwise client-sent proxy headers are ignored and a global cap of 30 failed logins per 15 min applies.
+
+#### Migrating an existing database
+
+The server migrates its database to the per-user schema automatically on first start. To do it ahead of time (e.g. before upgrading a production container) and see what happened:
+
+```bash
+DATABASE_URL=file:./opencalory.db npm run db:migrate-multi-user
+```
+
+Before changing anything it writes a copy of a local SQLite file to `opencalory.db.pre-multiuser-<timestamp>.bak` and keeps each old table as `<table>_pre_multiuser_backup` inside the database. It prints the row count of every table; running it again changes nothing. Single-user installs keep working after the migration; their data belongs to the first account created later.
 
 ### Project Structure
 
@@ -123,7 +146,7 @@ src/
 ├── hooks/                        # Barcode lookup & accessibility focus-trap hooks
 ├── lib/
 │   ├── ai/                       # OpenAI-compatible client & Zod response schemas
-│   ├── auth/                     # HMAC session token & passphrase verification
+│   ├── auth/                     # Accounts, sessions, API tokens, rate limits, passphrase verification
 │   ├── db/                       # Dexie IndexedDB, libSQL server DB, sync, JSON/CSV backup
 │   ├── foods/                    # SQLite FTS5 catalog (OPFS worker + server), dedup, normalizer, live providers
 │   ├── media/                    # Client-side image compression before AI upload
@@ -141,6 +164,7 @@ scripts/
 ├── build-food-catalog.ts         # Multi-source compiler for the unified SQLite FTS5 catalog
 ├── build-fts-ranker-wasm.mjs     # Builds `tools/fts-ranker` to `public/wasm/fts-ranker.wasm`
 ├── bundle-catalog-worker.mjs     # Prebundles the OPFS catalog Web Worker with esbuild
+├── migrate-multi-user.ts         # `npm run db:migrate-multi-user`: backed-up, idempotent per-user schema migration
 └── catalog-adapters/             # Upstream dataset adapters (USDA, MenuStat, OFF, national tables, curated)
 tools/
 ├── catalog-dedup/                # Native Rust multi-threaded food catalog auditor & deep deduplicator
@@ -148,6 +172,19 @@ tools/
 ```
 
 ---
+
+## This fork vs. upstream
+
+This fork ([PilarJ/openCalory](https://github.com/PilarJ/openCalory)) tracks [NathanP278/openCalory](https://github.com/NathanP278/openCalory) and adds its own changes (user accounts, MCP server) that upstream is unlikely to accept.
+
+**Upstream sync** (`.github/workflows/upstream-sync.yml`): every Monday and on demand (Actions → *Upstream sync* → *Run workflow*) it fetches upstream `main`. If there are new commits, it pushes `sync/upstream-YYYY-MM-DD` and opens a PR `sync: upstream YYYY-MM-DD` into `main`; with no new commits nothing happens. It never pushes to `main`.
+
+- Clean merge: the branch is a merge commit of `main` + upstream.
+- Conflict: the PR is still opened, lists the conflicting files in its description and gets the `agent-ready` label. The branch holds no conflict markers (upstream tip); resolve by merging `origin/main` into it and pushing.
+- Requires *Settings → Actions → General → Allow GitHub Actions to create and approve pull requests*.
+- **Checks do not start on their own** (PRs created with `GITHUB_TOKEN` do not trigger workflows), and that is intentional: the PR contains unreviewed upstream code, and same-repository runs execute it with this repo's workflows and token. Review the exact sync commit (its SHA is in the PR description, `git diff main...<sha>`) first; only then authorize a run. For code you do not trust, validate it in a fork or a separate environment with read-only permissions and no secrets instead.
+- A re-run on the same day never replaces an existing sync branch (your conflict resolution is kept); new upstream commits are merged on top of it. If they conflict with the resolution, the branch is left as is, the PR is reported as a conflict (`agent-ready`) and its description names the upstream commits still to merge and the conflicting files.
+- Logic lives in `scripts/upstream-sync.sh`; test it with `bash scripts/upstream-sync.test.sh`.
 
 ## Self-Hosting Guide
 
@@ -268,7 +305,8 @@ All variables are **optional**, and all except `NEXT_PUBLIC_LOCAL_ONLY` are **se
 | `TURSO_AUTH_TOKEN` | No | — | Auth token for Turso Cloud. Also accepts `DATABASE_AUTH_TOKEN`. |
 | `SYNC_ACCESS_KEY` | No | — | Passphrase protecting `/api/db/sync` and `/api/ai/*`. Strongly recommended on public deployments. |
 | `OPENCALORY_PUBLIC_ORIGIN` | No | — | Strict public HTTPS origin (e.g., `https://calory.example.com`, no path or trailing slash) for reverse-proxy `Origin` validation and `Secure` session cookies on `/api/auth/sync-session`. |
-| `SHORTCUT_API_KEY` | No | — | Bearer token enabling two-way Apple Health sync (`GET /api/weight/latest` and `POST /api/weight/import`). |
+| `SHORTCUT_API_KEY` | No | — | Bearer token enabling two-way Apple Health sync (`GET /api/weight/latest` and `POST /api/weight/import`) in single-user mode. With accounts, each user creates a personal token in Settings. |
+| `TRUSTED_PROXY_IP_HEADER` | No | — | Header your reverse proxy sets with the real client IP, used by login/registration rate limits: `cf-connecting-ip`, `x-real-ip` or `x-forwarded-for` (last hop). Leave empty when the app is reachable directly. |
 | `OPENCALORY_LOG_FILE` | No | — | Optional file path (e.g., `/app/data/diagnostics.jsonl`) for rotating metadata-only JSONL server diagnostics (`1 MiB × 3`). Zero file I/O when unset. |
 | `LOCAL_ONLY` | No | `false` | Runtime server flag (`true`) enforcing Local-Only Mode: returns HTTP `403` on sync, AI, and weight shortcut routes and locks the UI into on-device mode. |
 | `NEXT_PUBLIC_LOCAL_ONLY` | No | `false` | Optional build-time equivalent of `LOCAL_ONLY=true` for static/Vercel deployments. |
@@ -318,6 +356,27 @@ npm run food-db:build
 You can also import your own `.csv` or `.json` nutrition tables directly in the app via **Settings → Food Database Catalog**. See [DATA_LICENSES.md](./DATA_LICENSES.md) for the full list of upstream open nutrition datasets and attributions.
 
 ---
+
+## Testing instance on srv
+
+Test instance of this fork on the srv Mac, deployed by PilarJ/server-tools `manage_repos` from the `testing` branch
+(`main` plus the PRs labelled `na-testing`). Production openCalory is a different thing: the upstream image deployed
+by PilarJ/opencalory-deploy on `opencalory.pilarj.cz`, which this setup does not touch.
+
+| | testing |
+|---|---|
+| manifest | `.deploys.yml` (`testing` instance; `main` is listed only to hold the domain) |
+| domain | `opencalory.pilarj.cz`, held by `main` for now, so testing runs without a public address. Handing this origin to testing is not allowed (browser IndexedDB and service-worker scope follow the origin); testing needs a dedicated hostname first, and `install.sh` refuses to register `opencalory.pilarj.cz` for it (a decision for Jakub) |
+| port | `21180`, published on `127.0.0.1` only (registered in server-tools `tunnel/ports.md`) |
+| compose | `docker-compose.testing.yml`, project `opencalory-testing` and container `openCalory-web-testing` (the names manage_repos derives from the repo name; scripts compare case-insensitively), own named volume `data` (SQLite), no host bind |
+| scripts | `install.sh`/`update.sh` refuse any instance other than `testing`, any compose project other than `opencalory-testing` and any container other than `openCalory-web-testing` |
+| access | HTTP Basic Auth in `src/proxy.ts` (`src/lib/testing-gate.ts`), shared testing login `pilartest`; 503 when credentials are missing; `X-Robots-Tag: noindex, nofollow` |
+| env | checkout `.env` with only `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` (see `.env.testing.example`) |
+| external services | none: no `AI_*`, food-API keys, Turso, `SYNC_ACCESS_KEY` or `SHORTCUT_API_KEY` are passed, and `LOCAL_ONLY=true` is set, so AI scan, cloud sync and shortcuts answer 403 |
+| backups | none, the data is disposable |
+
+The gate is active only when `APP_INSTANCE=testing` (set by the testing compose file); local dev and production are unaffected.
+Once testing has its own dedicated public hostname, set `OPENCALORY_PUBLIC_ORIGIN=https://<hostname>` in the checkout `.env`.
 
 ## Development & Testing
 

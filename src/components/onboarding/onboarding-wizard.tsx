@@ -6,7 +6,7 @@ import { ArrowRight, ChevronLeft } from 'lucide-react';
 import { db } from '@/lib/db/opencalory-db';
 import { isCloudSyncEnabled, syncWithCentralDb } from '@/lib/db/cloud-sync';
 import { useLocalOnlyConfig } from '@/lib/config/local-only';
-import { disableLocalOnlyWithSessionCheck } from '@/lib/config/local-only-client';
+import { leaveLocalOnlyMode } from '@/lib/config/local-only-client';
 import { useLoggerStore } from '@/stores/logger-store';
 import { cmToFeetInches, feetInchesToCm, kgToLb, lbToKg, type UnitSystem } from '@/lib/nutrition/unit-conversion';
 import {
@@ -193,7 +193,9 @@ export function OnboardingWizard({ open, onClose, initialGoals = null }: Onboard
     if (!isLocalOnly) return;
     setIsCheckingSyncSession(true);
     try {
-      await disableLocalOnlyWithSessionCheck();
+      // Refuses (and keeps Local-Only Mode) when that would delete an anonymous
+      // diary; the Settings card explains and asks in that case.
+      await leaveLocalOnlyMode();
     } finally {
       setIsCheckingSyncSession(false);
     }

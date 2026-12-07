@@ -18,7 +18,8 @@
     "food-db:pull": "npx tsx scripts/pull-food-catalog.ts",
     "food-db:audit": "cargo run --release --manifest-path tools/catalog-dedup/Cargo.toml -- audit --input public/data/food-catalog.db.gz",
     "food-db:dedup": "cargo run --release --manifest-path tools/catalog-dedup/Cargo.toml -- compact --input public/data/food-catalog.db.gz --output-gz public/data/food-catalog.db.gz --manifest public/data/catalog-manifest.json",
-    "rust:fts-ranker": "node scripts/build-fts-ranker-wasm.mjs"
+    "rust:fts-ranker": "node scripts/build-fts-ranker-wasm.mjs",
+    "db:migrate-multi-user": "npx tsx scripts/migrate-multi-user.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -26,6 +27,7 @@
     "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.1.0",
+    "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "dexie": "^4.4.7",

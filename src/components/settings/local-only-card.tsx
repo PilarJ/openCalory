@@ -3,7 +3,8 @@
 import React, { useState } from "react";
 import { Globe, HardDrive, Loader2, Lock } from "lucide-react";
 import { useLocalOnlyConfig } from "@/lib/config/local-only";
-import { disableLocalOnlyWithSessionCheck } from "@/lib/config/local-only-client";
+import { leaveLocalOnlyMode } from "@/lib/config/local-only-client";
+import { DeviceDataLossConfirm } from "@/components/auth/device-data-loss-confirm";
 import { useLoggerStore } from "@/stores/logger-store";
 import { triggerHaptic } from "@/lib/motion";
 
@@ -16,6 +17,18 @@ export function LocalOnlyCard() {
     setAllowOnlineFoodSearch,
   } = useLocalOnlyConfig();
   const [isCheckingSession, setIsCheckingSession] = useState(false);
+  /** Anonymous diary records leaving Local-Only Mode would delete (awaiting confirmation). */
+  const [pendingLoss, setPendingLoss] = useState<number | null>(null);
+
+  const leaveLocalOnly = async (discardAnonymousDiary: boolean) => {
+    setIsCheckingSession(true);
+    try {
+      const result = await leaveLocalOnlyMode({ discardAnonymousDiary });
+      setPendingLoss(result.left ? null : result.deviceOnlyRecords);
+    } finally {
+      setIsCheckingSession(false);
+    }
+  };
 
   const handleToggleLocalOnly = async () => {
     if (isLockedByServer || isCheckingSession) return;
@@ -30,12 +43,8 @@ export function LocalOnlyCard() {
 
     // Turning Local-Only OFF: immediately re-check /api/auth/sync-session
     // so bypassing a SYNC_ACCESS_KEY lock screen cannot let sync fire 401s.
-    setIsCheckingSession(true);
-    try {
-      await disableLocalOnlyWithSessionCheck();
-    } finally {
-      setIsCheckingSession(false);
-    }
+    // An anonymous diary is never attached to an account; deleting it needs consent.
+    await leaveLocalOnly(false);
   };
 
   const handleToggleOnlineFoodSearch = () => {
@@ -115,6 +124,18 @@ export function LocalOnlyCard() {
           ? "Your server deployment enforces LOCAL_ONLY=true. Cloud Sync, AI vision scanning, and Apple Health endpoints are disabled while all food logs, recipes, and weigh-ins stay locally in IndexedDB."
           : "Stores all food logs, custom recipes, and weigh-ins strictly in your browser with Cloud Sync, AI scanning, and Apple Health shortcuts hidden."}
       </p>
+
+      {pendingLoss !== null && (
+        <DeviceDataLossConfirm
+          records={pendingLoss}
+          action="Switching to Standard Mode"
+          reason="This diary was started without an account, and Standard Mode only keeps account data, so it is never attached to an account. Export a backup under Data Backup & Restore first if you want to keep it."
+          confirmLabel="Delete and switch"
+          cancelLabel="Keep Local-Only Mode"
+          onConfirm={() => void leaveLocalOnly(true)}
+          onCancel={() => setPendingLoss(null)}
+        />
+      )}
 
       {/* Online Food Search Sub-Toggle (only shown when Local-Only is active) */}
       {isLocalOnly && (

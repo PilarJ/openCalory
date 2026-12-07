@@ -5,7 +5,8 @@ import {
   sanitizeError,
   AiServiceError,
 } from '@/lib/ai/openai-compat';
-import { NO_STORE_HEADERS, requireSyncAuth } from '@/lib/auth/sync-auth';
+import { NO_STORE_HEADERS } from '@/lib/auth/sync-auth';
+import { requireRequestAuth } from '@/lib/auth/session';
 import { requireNotServerLocalOnly } from '@/lib/config/server-local-only';
 import {
   outcomeFromHttpStatus,
@@ -25,7 +26,7 @@ export async function GET(request?: Request) {
       const localOnlyError = requireNotServerLocalOnly();
       if (localOnlyError) return localOnlyError;
 
-      const authError = requireSyncAuth(request);
+      const authError = await requireRequestAuth(request);
       if (authError) return authError;
 
       const config = getServerAiConfig();

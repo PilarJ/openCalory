@@ -2,6 +2,38 @@
 
 import { useLoggerStore } from '@/stores/logger-store';
 import { setUserLocalOnly } from './local-only';
+import {
+  countDiaryRecords,
+  discardAnonymousLocalData,
+  ensureLocalDataOwner,
+  isAnonymousLocalDiary,
+} from '@/lib/auth/data-owner';
+
+export type LeaveLocalOnlyResult =
+  | { left: true }
+  /** An anonymous diary would be deleted: ask the user, then retry with `discardAnonymousDiary`. */
+  | { left: false; deviceOnlyRecords: number };
+
+/**
+ * Leaves Local-Only Mode without attaching an anonymous local diary to an
+ * account. Standard Mode only syncs account data, so such a diary is deleted,
+ * but only when it is empty or the user confirmed (`discardAnonymousDiary`).
+ */
+export async function leaveLocalOnlyMode(
+  options: { discardAnonymousDiary?: boolean } = {}
+): Promise<LeaveLocalOnlyResult> {
+  if (isAnonymousLocalDiary()) {
+    const deviceOnlyRecords = await countDiaryRecords();
+    if (deviceOnlyRecords > 0 && !options.discardAnonymousDiary) {
+      return { left: false, deviceOnlyRecords };
+    }
+    await discardAnonymousLocalData();
+    const accountUser = useLoggerStore.getState().accountUser;
+    if (accountUser) await ensureLocalDataOwner(accountUser);
+  }
+  await disableLocalOnlyWithSessionCheck();
+  return { left: true };
+}
 
 /**
  * Turns Local-Only Mode OFF after re-checking `/api/auth/sync-session`.
