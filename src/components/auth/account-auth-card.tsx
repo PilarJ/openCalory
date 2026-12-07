@@ -79,6 +79,8 @@ export function AccountAuthCard({
    */
   /** Set while a rollback sign-out failed; holds what to do once a retry succeeds. */
   const [signOutRetry, setSignOutRetry] = useState<{ resume: () => void } | null>(null);
+  /** Same as `signOutRetry !== null`, readable by a submit already queued behind the failed one. */
+  const signOutPendingRef = useRef(false);
   const attemptRef = useRef<AbortController | null>(null);
   /**
    * Settles when the latest attempt has finished everything it does, including
@@ -90,6 +92,13 @@ export function AccountAuthCard({
   const cancelInFlightSubmit = () => {
     attemptRef.current?.abort();
     attemptRef.current = null;
+  };
+
+  /** A rollback sign-out failed: the session may still be valid, so block submits until a retry succeeds. */
+  const requireSignOutRetry = (resume: () => void = () => undefined) => {
+    signOutPendingRef.current = true;
+    setError(SIGN_OUT_FAILED);
+    setSignOutRetry({ resume });
   };
 
   const submit = async (confirmedLoss: boolean, endpoint: AuthMode = mode) => {
@@ -107,7 +116,7 @@ export function AccountAuthCard({
     setNotice(null);
     try {
       await previousDone; // an older attempt may still be signing out / switching the diary
-      if (isStale()) return;
+      if (isStale() || signOutPendingRef.current) return;
       // An account never inherits an anonymous diary, so signing in deletes it:
       // explain that first and let the user cancel.
       if (!confirmedLoss && isAnonymousLocalDiary()) {
@@ -142,7 +151,7 @@ export function AccountAuthCard({
       const data = (await res.json().catch(() => ({}))) as AuthResponse;
       if (isStale()) {
         // The server may have signed in already: undo it, the user asked for something else.
-        if (res.ok && !(await signOut())) setError(SIGN_OUT_FAILED);
+        if (res.ok && !(await signOut())) requireSignOutRetry();
         return;
       }
       if (!res.ok || !data.user) {
@@ -159,7 +168,7 @@ export function AccountAuthCard({
         if (isStale() || records > 0) {
           const signedOut = await signOut();
           if (isStale()) {
-            if (!signedOut) setError(SIGN_OUT_FAILED);
+            if (!signedOut) requireSignOutRetry();
             return;
           }
           const explainLoss = () => {
@@ -176,8 +185,7 @@ export function AccountAuthCard({
           if (!signedOut) {
             // The session may still be valid: say so, and only explain the
             // loss once a retry confirmed the sign-out.
-            setError(SIGN_OUT_FAILED);
-            setSignOutRetry({ resume: explainLoss });
+            requireSignOutRetry(explainLoss);
             return;
           }
           explainLoss();
@@ -188,7 +196,7 @@ export function AccountAuthCard({
       setSyncAccessKey('');
       if (isStale()) {
         // Last chance to cancel: nothing was switched yet, so just undo the session.
-        await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+        if (!(await signOut())) requireSignOutRetry();
         return;
       }
       // Commit point: from here the diary switches to this account and the
@@ -219,6 +227,7 @@ export function AccountAuthCard({
     const signedOut = await signOut();
     setIsSubmitting(false);
     if (!signedOut) return;
+    signOutPendingRef.current = false;
     setSignOutRetry(null);
     setError(null);
     retry.resume();
