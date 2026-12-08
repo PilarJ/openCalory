@@ -12,7 +12,8 @@ Short orientation for contributors. The README has the user-facing details.
 | `npm run db:migrate-multi-user` | Backed-up, idempotent migration of the server DB to per-user tables |
 | `npm run food-db:*` | Build / pull / audit the bundled food catalog |
 
-CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests and build on every PR.
+CI (`.github/workflows/test.yml`) runs lint, `tsc --noEmit`, tests,
+`bash scripts/upstream-sync.test.sh` (offline test of the upstream sync script) and build on every PR.
 
 ## Data
 
