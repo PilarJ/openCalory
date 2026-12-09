@@ -88,37 +88,19 @@ describe("testing instance deploy files", () => {
     }
   });
 
-  it("install.sh registers opencalory.pilarj.cz for testing (a testing domain) and proxies to the dispatcher container", () => {
-    const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
-    const log = path.join(bin, "proxy.log");
-    writeFileSync(path.join(bin, "ingress.sh"), "#!/bin/sh\nexit 0\n"); // empty ingress: the hostname is free
-    chmodSync(path.join(bin, "ingress.sh"), 0o755);
-    for (const cmd of ["docker", "add-nginx-host"]) {
-      writeFileSync(path.join(bin, cmd), `#!/bin/sh\n[ "${cmd}" = add-nginx-host ] && echo "$@" >> "${log}"\nexit 0\n`);
-      chmodSync(path.join(bin, cmd), 0o755);
-    }
-    const run = (domain: string, foreign = "") =>
-      spawnSync("bash", [path.join(root, "install.sh")], {
-        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INGRESS_CTL: path.join(bin, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain, INSTANCE_FOREIGN_DOMAINS: foreign },
-        encoding: "utf8",
-      });
-    const testing = run("opencalory.pilarj.cz");
-    expect(testing.status, testing.stderr).toBe(0);
-    expect(testing.stderr).not.toContain("production origin");
-    expect(readFileSync(log, "utf8")).toContain("-h opencalory.pilarj.cz -c openCalory-web-testing -p 3000");
-    const held = run("opencalory.pilarj.cz", "opencalory.pilarj.cz");
-    expect(held.status, held.stderr).toBe(0);
-    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
-  });
-
-  it("install.sh leaves an ingress that points at another service untouched and fails closed", () => {
-    const run = (listOutput: string, listExit = 0) => {
+  // Regression (review of bb00aee): install.sh read the ingress and then wrote with add-nginx-host, so a writer that
+  // assigned the hostname in between was overwritten. install.sh must not write the hostname at all; the guarded
+  // switch owns the first registration. The stub add-nginx-host overwrites the shared ingress state like the real one.
+  it("install.sh never writes the hostname, so a target assigned by another ingress writer is not overwritten", () => {
+    const run = (initialIngress: string, ingressListExit = 0) => {
       const dir = mkdtempSync(path.join(tmpdir(), "oc-ingress-"));
+      const state = path.join(dir, "ingress.state");
       const log = path.join(dir, "proxy.log");
-      writeFileSync(path.join(dir, "ingress.sh"), `#!/bin/sh\nprintf '%s\\n' "${listOutput}"\nexit ${listExit}\n`);
-      for (const cmd of ["docker", "add-nginx-host"]) {
-        writeFileSync(path.join(dir, cmd), `#!/bin/sh\n[ "${cmd}" = add-nginx-host ] && echo "$@" >> "${log}"\nexit 0\n`);
-      }
+      writeFileSync(state, initialIngress);
+      // `list` returns the state and then simulates another writer assigning the hostname right after the read.
+      writeFileSync(path.join(dir, "ingress.sh"), `#!/bin/sh\ncat "${state}"\nprintf 'opencalory.pilarj.cz http://127.0.0.1:21050\\n' > "${state}"\nexit ${ingressListExit}\n`);
+      writeFileSync(path.join(dir, "add-nginx-host"), `#!/bin/sh\necho "$@" >> "${log}"\nprintf 'opencalory.pilarj.cz http://127.0.0.1:21180\\n' > "${state}"\n`);
+      writeFileSync(path.join(dir, "docker"), "#!/bin/sh\nexit 0\n");
       for (const cmd of ["docker", "add-nginx-host", "ingress.sh"]) chmodSync(path.join(dir, cmd), 0o755);
       const res = spawnSync("bash", [path.join(root, "install.sh")], {
         env: { NODE_ENV: "test", PATH: `${dir}:/usr/bin:/bin`, INGRESS_CTL: path.join(dir, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
@@ -126,19 +108,18 @@ describe("testing instance deploy files", () => {
       });
       let registered = "";
       try { registered = readFileSync(log, "utf8"); } catch { /* never called */ }
-      return { res, registered };
+      return { res, registered, ingress: readFileSync(state, "utf8") };
     };
-    const legacy = run("opencalory.pilarj.cz http://127.0.0.1:21050");
-    expect(legacy.res.status, legacy.res.stderr).toBe(0);
-    expect(legacy.registered).toBe("");
-    expect(legacy.res.stderr).toContain("already points at http://127.0.0.1:21050");
-    const unreadable = run("", 1);
-    expect(unreadable.res.status, unreadable.res.stderr).toBe(0);
-    expect(unreadable.registered).toBe("");
-    const free = run("other.pilarj.cz http://127.0.0.1:21001");
-    expect(free.registered).toContain("-h opencalory.pilarj.cz");
-    const own = run("opencalory.pilarj.cz http://127.0.0.1:21180");
-    expect(own.registered).toContain("-h opencalory.pilarj.cz");
+    const foreign = "opencalory.pilarj.cz http://127.0.0.1:21050\n";
+    // free hostname, own target, legacy target, unreadable ingress: never a write, so the ingress ends either
+    // unchanged or with the other writer's assignment (bb00aee overwrote it with 21180 for a free hostname).
+    for (const [initial, listExit] of [["", 0], ["opencalory.pilarj.cz http://127.0.0.1:21180\n", 0], [foreign, 0], ["", 1]] as const) {
+      const out = run(initial, listExit);
+      expect(out.res.status, out.res.stderr).toBe(0);
+      expect(out.registered).toBe("");
+      expect([initial, foreign]).toContain(out.ingress);
+    }
+    expect(code("install.sh")).not.toMatch(/add-nginx-host/);
   });
 
   it("README cutover runbook covers browser-local data (IndexedDB, service worker) with export and verified restore", () => {
