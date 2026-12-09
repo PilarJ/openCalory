@@ -114,7 +114,7 @@ describe("testing instance deploy files", () => {
     chmodSync(path.join(bin, "docker"), 0o755);
     chmodSync(path.join(bin, "add-nginx-host"), 0o755);
     const result = spawnSync("bash", [path.join(root, "install.sh")], {
-      env: { PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
+      env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
       encoding: "utf8",
     });
     expect(result.status, result.stderr).toBe(0);
