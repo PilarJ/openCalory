@@ -360,13 +360,13 @@ You can also import your own `.csv` or `.json` nutrition tables directly in the 
 ## Testing instance on srv
 
 Test instance of this fork on the srv Mac, deployed by PilarJ/server-tools `manage_repos` from the `testing` branch
-(`main` plus the PRs labelled `na-testing`). Production openCalory is a different thing: the upstream image deployed
+(`main` plus the PRs labelled `na-testing`). `opencalory.pilarj.cz` is a testing domain (there is no live production web; decisions of Jakub, 2026-12-03 and 2026-12-06). The older instance there is the upstream image deployed
 by PilarJ/opencalory-deploy on `opencalory.pilarj.cz`, which this setup does not touch.
 
 | | testing |
 |---|---|
-| manifest | `.deploys.yml` (`testing` instance; `main` is listed only to hold the domain) |
-| domain | `opencalory.pilarj.cz`, held by `main` for now, so testing runs without a public address. Handing this origin to testing is not allowed (browser IndexedDB and service-worker scope follow the origin); testing needs a dedicated hostname first, and `install.sh` refuses to register `opencalory.pilarj.cz` for it (a decision for Jakub) |
+| manifest | `.deploys.yml` (`testing` instance owns the domain) |
+| domain | `opencalory.pilarj.cz`, a testing domain, registered for testing by `install.sh`. The data of the existing instance (volume of opencalory-deploy) must not be deleted or overwritten when switching; backup and verification are done by the runbook in [server-tools PR #315](https://github.com/PilarJ/server-tools/pull/315). This repo never touches that volume |
 | port | `21180`, published on `127.0.0.1` only (registered in server-tools `tunnel/ports.md`) |
 | compose | `docker-compose.testing.yml`, project `opencalory-testing` and container `openCalory-web-testing` (the names manage_repos derives from the repo name; scripts compare case-insensitively), own named volume `data` (SQLite), no host bind |
 | scripts | `install.sh`/`update.sh` refuse any instance other than `testing`, any compose project other than `opencalory-testing` and any container other than `openCalory-web-testing` |
@@ -376,7 +376,7 @@ by PilarJ/opencalory-deploy on `opencalory.pilarj.cz`, which this setup does not
 | backups | none, the data is disposable |
 
 The gate is active only when `APP_INSTANCE=testing` (set by the testing compose file); local dev and production are unaffected.
-Once testing has its own dedicated public hostname, set `OPENCALORY_PUBLIC_ORIGIN=https://<hostname>` in the checkout `.env`.
+Once testing is served on its public domain, set `OPENCALORY_PUBLIC_ORIGIN=https://opencalory.pilarj.cz` in the checkout `.env`.
 
 ## Development & Testing
 

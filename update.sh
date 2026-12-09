@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Deploy of the testing instance on srv (run by manage_repos with INSTANCE_* and COMPOSE_PROJECT_NAME).
-# Production openCalory is deployed from PilarJ/opencalory-deploy, never from this repo, so any other instance is refused.
+# Only the 'testing' instance runs from this repo (opencalory.pilarj.cz is a testing domain); any other instance is refused.
+# Never removes volumes: existing instance data must not be deleted or overwritten.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 if [ "${INSTANCE_NAME:-}" != "testing" ]; then
-  echo "refusing to deploy instance '${INSTANCE_NAME:-}': only 'testing' runs from this repo (production: PilarJ/opencalory-deploy)" >&2
+  echo "refusing to deploy instance '${INSTANCE_NAME:-}': only 'testing' runs from this repo" >&2
   exit 1
 fi
 # manage_repos derives names from the repo name (openCalory): project openCalory-testing, container openCalory-web-testing.

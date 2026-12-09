@@ -10,9 +10,9 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const code = (file: string) => read(file).replace(/^\s*#.*$/gm, "").replace(/\s+#.*$/gm, "");
 
 describe("testing instance deploy files", () => {
-  it(".deploys.yml: main holds the domain, testing has its own loopback port in the testing range", () => {
+  it(".deploys.yml: testing owns the domain and its own loopback port in the testing range", () => {
     const manifest = code(".deploys.yml");
-    expect(manifest).toMatch(/- name: main\n\s+branch: main\n\s+domain: opencalory\.pilarj\.cz\n/);
+    expect(manifest).not.toMatch(/- name: main/);
     expect(manifest).toMatch(/- name: testing\n\s+branch: testing\n\s+domain: opencalory\.pilarj\.cz\n\s+port: 21180\n/);
   });
 
@@ -85,29 +85,51 @@ describe("testing instance deploy files", () => {
     }
   });
 
-  it("install.sh never registers the production origin for testing and proxies to the dispatcher container", () => {
+  it("install.sh registers opencalory.pilarj.cz for testing (a testing domain) and proxies to the dispatcher container", () => {
     const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
     const log = path.join(bin, "proxy.log");
     for (const cmd of ["docker", "add-nginx-host"]) {
       writeFileSync(path.join(bin, cmd), `#!/bin/sh\n[ "${cmd}" = add-nginx-host ] && echo "$@" >> "${log}"\nexit 0\n`);
       chmodSync(path.join(bin, cmd), 0o755);
     }
-    const run = (domain: string) =>
+    const run = (domain: string, foreign = "") =>
       spawnSync("bash", [path.join(root, "install.sh")], {
-        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain },
+        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain, INSTANCE_FOREIGN_DOMAINS: foreign },
         encoding: "utf8",
       });
-    const prod = run("opencalory.pilarj.cz");
-    expect(prod.status, prod.stderr).toBe(0);
-    expect(prod.stderr).toContain("production origin");
-    expect(() => readFileSync(log, "utf8")).toThrow();
-    const dedicated = run("testing-opencalory.pilarj.cz");
-    expect(dedicated.status, dedicated.stderr).toBe(0);
-    expect(readFileSync(log, "utf8")).toContain("-h testing-opencalory.pilarj.cz -c openCalory-web-testing -p 3000");
+    const testing = run("opencalory.pilarj.cz");
+    expect(testing.status, testing.stderr).toBe(0);
+    expect(testing.stderr).not.toContain("production origin");
+    expect(readFileSync(log, "utf8")).toContain("-h opencalory.pilarj.cz -c openCalory-web-testing -p 3000");
+    const held = run("opencalory.pilarj.cz", "opencalory.pilarj.cz");
+    expect(held.status, held.stderr).toBe(0);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
   });
 
-  it("docs state the dedicated-hostname constraint for any handover of the production origin", () => {
-    expect(read(".deploys.yml")).toMatch(/NOT allowed[\s\S]*dedicated\s+hostname/);
-    expect(read("README.md")).toContain("needs a dedicated hostname first");
+  it("install.sh and update.sh never delete or overwrite the instance data (only build and up -d)", () => {
+    const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
+    const log = path.join(bin, "docker.log");
+    writeFileSync(path.join(bin, "docker"), `#!/bin/sh\necho "$@" >> "${log}"\nexit 0\n`);
+    writeFileSync(path.join(bin, "add-nginx-host"), "#!/bin/sh\nexit 0\n");
+    chmodSync(path.join(bin, "docker"), 0o755);
+    chmodSync(path.join(bin, "add-nginx-host"), 0o755);
+    const result = spawnSync("bash", [path.join(root, "install.sh")], {
+      env: { PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatch(/ build$/);
+    expect(calls[1]).toMatch(/ up -d$/);
+    expect(calls.join("\n")).not.toMatch(/\b(down|rm|volume|prune|rmi)\b|--force-recreate|--renew-anon-volumes|\s-v\b/);
+  });
+
+  it("docs say opencalory.pilarj.cz is a testing domain and the existing instance data must not be deleted", () => {
+    for (const file of [".deploys.yml", "README.md"]) {
+      expect(read(file)).toMatch(/testing domain/);
+      expect(read(file)).toMatch(/must not be (deleted|wiped)[\s\S]*(overwritten)/);
+      expect(read(file)).toContain("server-tools/pull/315");
+    }
   });
 });

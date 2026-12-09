@@ -10,12 +10,8 @@ domain="${INSTANCE_DOMAIN:-}"
 case " ${INSTANCE_FOREIGN_DOMAINS:-} " in
   *" $domain "*) domain="" ;;
 esac
-# Browser data (IndexedDB, service worker) follows the origin: never put testing on the production origin.
-# A handover needs a dedicated testing hostname, set as `domain:` of the testing instance in .deploys.yml.
-if [ "$domain" = "opencalory.pilarj.cz" ]; then
-  echo "not registering opencalory.pilarj.cz for testing: it is the production origin, use a dedicated testing hostname" >&2
-  domain=""
-fi
+# opencalory.pilarj.cz is a testing domain (decisions of Jakub, 2026-12-03 and 2026-12-06), so it is registered like any other.
+# This script never deletes or recreates data: update.sh only runs `build` and `up -d`; existing volumes are kept.
 if [ -n "$domain" ]; then
   add-nginx-host -h "$domain" -c "$INSTANCE_CONTAINER" -p 3000
 fi
