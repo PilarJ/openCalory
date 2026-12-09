@@ -12,7 +12,10 @@ const code = (file: string) => read(file).replace(/^\s*#.*$/gm, "").replace(/\s+
 describe("testing instance deploy files", () => {
   it(".deploys.yml: testing owns the domain and its own loopback port in the testing range", () => {
     const manifest = code(".deploys.yml");
-    expect(manifest).not.toMatch(/- name: main/);
+    // manage_repos treats the first entry as the default instance and rejects the testing branch there.
+    const names = [...manifest.matchAll(/- name: (\S+)/g)].map((match) => match[1]);
+    expect(names).toEqual(["main", "testing"]);
+    expect(manifest).toMatch(/- name: main\n\s+branch: main\n\s+- name: testing/);
     expect(manifest).toMatch(/- name: testing\n\s+branch: testing\n\s+domain: opencalory\.pilarj\.cz\n\s+port: 21180\n/);
   });
 
@@ -75,7 +78,7 @@ describe("testing instance deploy files", () => {
     chmodSync(path.join(bin, "docker"), 0o755);
     for (const [project, container] of [["openCalory-testing", "openCalory-web-testing"], ["opencalory-testing", "opencalory-web-testing"]]) {
       const res = spawnSync("bash", [path.join(root, "update.sh")], {
-        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: project, INSTANCE_CONTAINER: container, INSTANCE_PORT: "21180" },
+        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INGRESS_CTL: path.join(bin, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: project, INSTANCE_CONTAINER: container, INSTANCE_PORT: "21180" },
         encoding: "utf8",
       });
       expect(res.status, res.stderr).toBe(0);
@@ -88,13 +91,15 @@ describe("testing instance deploy files", () => {
   it("install.sh registers opencalory.pilarj.cz for testing (a testing domain) and proxies to the dispatcher container", () => {
     const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
     const log = path.join(bin, "proxy.log");
+    writeFileSync(path.join(bin, "ingress.sh"), "#!/bin/sh\nexit 0\n"); // empty ingress: the hostname is free
+    chmodSync(path.join(bin, "ingress.sh"), 0o755);
     for (const cmd of ["docker", "add-nginx-host"]) {
       writeFileSync(path.join(bin, cmd), `#!/bin/sh\n[ "${cmd}" = add-nginx-host ] && echo "$@" >> "${log}"\nexit 0\n`);
       chmodSync(path.join(bin, cmd), 0o755);
     }
     const run = (domain: string, foreign = "") =>
       spawnSync("bash", [path.join(root, "install.sh")], {
-        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain, INSTANCE_FOREIGN_DOMAINS: foreign },
+        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INGRESS_CTL: path.join(bin, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain, INSTANCE_FOREIGN_DOMAINS: foreign },
         encoding: "utf8",
       });
     const testing = run("opencalory.pilarj.cz");
@@ -106,15 +111,53 @@ describe("testing instance deploy files", () => {
     expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
   });
 
+  it("install.sh leaves an ingress that points at another service untouched and fails closed", () => {
+    const run = (listOutput: string, listExit = 0) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "oc-ingress-"));
+      const log = path.join(dir, "proxy.log");
+      writeFileSync(path.join(dir, "ingress.sh"), `#!/bin/sh\nprintf '%s\\n' "${listOutput}"\nexit ${listExit}\n`);
+      for (const cmd of ["docker", "add-nginx-host"]) {
+        writeFileSync(path.join(dir, cmd), `#!/bin/sh\n[ "${cmd}" = add-nginx-host ] && echo "$@" >> "${log}"\nexit 0\n`);
+      }
+      for (const cmd of ["docker", "add-nginx-host", "ingress.sh"]) chmodSync(path.join(dir, cmd), 0o755);
+      const res = spawnSync("bash", [path.join(root, "install.sh")], {
+        env: { NODE_ENV: "test", PATH: `${dir}:/usr/bin:/bin`, INGRESS_CTL: path.join(dir, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
+        encoding: "utf8",
+      });
+      let registered = "";
+      try { registered = readFileSync(log, "utf8"); } catch { /* never called */ }
+      return { res, registered };
+    };
+    const legacy = run("opencalory.pilarj.cz http://127.0.0.1:21050");
+    expect(legacy.res.status, legacy.res.stderr).toBe(0);
+    expect(legacy.registered).toBe("");
+    expect(legacy.res.stderr).toContain("already points at http://127.0.0.1:21050");
+    const unreadable = run("", 1);
+    expect(unreadable.res.status, unreadable.res.stderr).toBe(0);
+    expect(unreadable.registered).toBe("");
+    const free = run("other.pilarj.cz http://127.0.0.1:21001");
+    expect(free.registered).toContain("-h opencalory.pilarj.cz");
+    const own = run("opencalory.pilarj.cz http://127.0.0.1:21180");
+    expect(own.registered).toContain("-h opencalory.pilarj.cz");
+  });
+
+  it("README cutover runbook covers browser-local data (IndexedDB, service worker) with export and verified restore", () => {
+    const readme = read("README.md");
+    expect(readme).toMatch(/IndexedDB[\s\S]*service-worker scope/);
+    expect(readme).toMatch(/export[\s\S]*restore[\s\S]*verify/i);
+  });
+
   it("install.sh and update.sh never delete or overwrite the instance data (only build and up -d)", () => {
     const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
     const log = path.join(bin, "docker.log");
     writeFileSync(path.join(bin, "docker"), `#!/bin/sh\necho "$@" >> "${log}"\nexit 0\n`);
     writeFileSync(path.join(bin, "add-nginx-host"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(path.join(bin, "ingress.sh"), "#!/bin/sh\nexit 0\n");
+    chmodSync(path.join(bin, "ingress.sh"), 0o755);
     chmodSync(path.join(bin, "docker"), 0o755);
     chmodSync(path.join(bin, "add-nginx-host"), 0o755);
     const result = spawnSync("bash", [path.join(root, "install.sh")], {
-      env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
+      env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INGRESS_CTL: path.join(bin, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
       encoding: "utf8",
     });
     expect(result.status, result.stderr).toBe(0);

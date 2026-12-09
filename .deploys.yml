@@ -6,6 +6,9 @@
 # when switching; backup and verification are done by the runbook in PilarJ/server-tools PR #315
 # (https://github.com/PilarJ/server-tools/pull/315). Nothing in this repo touches that volume.
 instances:
+  - name: main
+    branch: main
+    # no domain: main is never deployed from this repo (update.sh refuses it); it only keeps testing off the default slot
   - name: testing
     branch: testing
     domain: opencalory.pilarj.cz
