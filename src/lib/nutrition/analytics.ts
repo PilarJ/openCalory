@@ -1,4 +1,3 @@
-import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { resolveGoalsForDate } from '@/lib/nutrition/goals';
 import type { FoodLogEntry, UserGoals } from '@/types/nutrition';
 
@@ -63,12 +62,18 @@ function round1(v: number): number {
   return Math.round(v * 10) / 10;
 }
 
-function addDaysIso(date: string, n: number): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!m) return date;
-  // Pure calendar arithmetic in UTC on the parsed parts; no local-time conversion involved.
-  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + n * 86_400_000;
-  return new Date(t).toISOString().slice(0, 10);
+function safePos(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function parseUtcMs(date: string): number | null {
+  if (typeof date !== 'string' || date.length !== 10) return null;
+  if (date.charCodeAt(4) !== 45 || date.charCodeAt(7) !== 45) return null;
+  const y = Number(date.slice(0, 4));
+  const m = Number(date.slice(5, 7));
+  const d = Number(date.slice(8, 10));
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  return Date.UTC(y, m - 1, d);
 }
 
 /**
@@ -85,59 +90,107 @@ export function computeRangeAnalytics(
   rangeDays: RangeDays,
   latestWeightKg?: number | null,
 ): RangeAnalytics {
-  const byDate = new Map<string, FoodLogEntry[]>();
+  // Single-pass macro accumulation per date (skips throwaway MicroMetric allocations)
+  const dayTotals = new Map<string, [number, number, number, number, number]>();
   for (const l of logs ?? []) {
     if (!l || typeof l.date !== 'string') continue;
-    const arr = byDate.get(l.date);
-    if (arr) arr.push(l);
-    else byDate.set(l.date, [l]);
+    const snap = l.nutritionSnapshot;
+    let acc = dayTotals.get(l.date);
+    if (!acc) {
+      acc = [0, 0, 0, 0, 0];
+      dayTotals.set(l.date, acc);
+    }
+    if (snap) {
+      acc[0] += safePos(snap.calories);
+      acc[1] += safePos(snap.protein);
+      acc[2] += safePos(snap.carbs);
+      acc[3] += safePos(snap.fat);
+      acc[4] += safePos(snap.fiber);
+    }
   }
 
-  const days: RangeDay[] = [];
-  for (let i = rangeDays - 1; i >= 0; i--) {
-    const date = addDaysIso(endDate, -i);
-    const dayLogs = byDate.get(date) ?? [];
+  const endMs = parseUtcMs(endDate);
+  const days = new Array<RangeDay>(rangeDays);
+  let loggedCount = 0;
+  let sumCal = 0;
+  let sumPro = 0;
+  let sumCarbs = 0;
+  let sumFat = 0;
+  let sumFiber = 0;
+  let sumTargetCal = 0;
+
+  let last7LoggedCount = 0;
+  let last7Cal = 0;
+  let last7TargetCal = 0;
+  let netBalance = 0;
+  const last7Start = Math.max(0, rangeDays - 7);
+
+  for (let idx = 0; idx < rangeDays; idx++) {
+    const offset = idx - (rangeDays - 1);
+    const date =
+      endMs !== null ? new Date(endMs + offset * 86_400_000).toISOString().slice(0, 10) : endDate;
+    const acc = dayTotals.get(date);
+    const isLogged = acc !== undefined;
     const g = resolveGoalsForDate(goals, date);
-    const s = aggregateDailySummary(dayLogs, g);
-    days.push({
+
+    const calories = isLogged ? Math.round(acc[0]) : 0;
+    const protein = isLogged ? round1(acc[1]) : 0;
+    const carbs = isLogged ? round1(acc[2]) : 0;
+    const fat = isLogged ? round1(acc[3]) : 0;
+    const fiber = isLogged ? round1(acc[4]) : 0;
+
+    const targetCalories = Math.round(safePos(g.dailyCalories ?? 2000));
+    const targetProtein = round1(safePos(g.proteinG ?? 150));
+    const targetCarbs = round1(safePos(g.carbsG ?? 200));
+    const targetFat = round1(safePos(g.fatG ?? 65));
+    const targetFiber = round1(safePos(g.fiberG ?? 30));
+
+    days[idx] = {
       date,
-      logged: dayLogs.length > 0,
-      calories: s.calories.consumed,
-      protein: s.protein.consumed,
-      carbs: s.carbs.consumed,
-      fat: s.fat.consumed,
-      fiber: s.fiber.consumed,
-      targetCalories: s.calories.target,
-      targetProtein: s.protein.target,
-      targetCarbs: s.carbs.target,
-      targetFat: s.fat.target,
-      targetFiber: s.fiber.target,
-    });
+      logged: isLogged,
+      calories,
+      protein,
+      carbs,
+      fat,
+      fiber,
+      targetCalories,
+      targetProtein,
+      targetCarbs,
+      targetFat,
+      targetFiber,
+    };
+
+    sumTargetCal += targetCalories;
+    if (isLogged) {
+      loggedCount++;
+      sumCal += calories;
+      sumPro += protein;
+      sumCarbs += carbs;
+      sumFat += fat;
+      sumFiber += fiber;
+    }
+    if (idx >= last7Start) {
+      last7TargetCal += targetCalories;
+      if (isLogged) {
+        last7LoggedCount++;
+        last7Cal += calories;
+        netBalance += calories - targetCalories;
+      }
+    }
   }
 
-  const logged = days.filter((d) => d.logged);
-  const mean = (pick: (d: RangeDay) => number): number =>
-    logged.length > 0 ? logged.reduce((sum, d) => sum + pick(d), 0) / logged.length : 0;
+  const avgCalories = loggedCount > 0 ? sumCal / loggedCount : 0;
+  const avgProtein = loggedCount > 0 ? sumPro / loggedCount : 0;
+  const avgCarbs = loggedCount > 0 ? sumCarbs / loggedCount : 0;
+  const avgFat = loggedCount > 0 ? sumFat / loggedCount : 0;
+  const avgFiber = loggedCount > 0 ? sumFiber / loggedCount : 0;
+  const avgTargetCalories = rangeDays > 0 ? sumTargetCal / rangeDays : 0;
+  const last7Len = rangeDays - last7Start;
 
-  const avgCalories = mean((d) => d.calories);
-  const avgProtein = mean((d) => d.protein);
-  const avgCarbs = mean((d) => d.carbs);
-  const avgFat = mean((d) => d.fat);
-  const avgFiber = mean((d) => d.fiber);
-  const avgTargetCalories =
-    days.length > 0 ? days.reduce((sum, d) => sum + d.targetCalories, 0) / days.length : 0;
-
-  const last7 = days.slice(-7);
-  const last7Logged = last7.filter((d) => d.logged);
-  const netBalance = last7Logged.reduce((sum, d) => sum + (d.calories - d.targetCalories), 0);
   const rolling7dSummary: Rolling7dSummary = {
-    loggedDays: last7Logged.length,
-    avgCalories:
-      last7Logged.length > 0
-        ? last7Logged.reduce((s, d) => s + d.calories, 0) / last7Logged.length
-        : 0,
-    avgTargetCalories:
-      last7.length > 0 ? last7.reduce((s, d) => s + d.targetCalories, 0) / last7.length : 0,
+    loggedDays: last7LoggedCount,
+    avgCalories: last7LoggedCount > 0 ? last7Cal / last7LoggedCount : 0,
+    avgTargetCalories: last7Len > 0 ? last7TargetCal / last7Len : 0,
     netBalance,
   };
 
@@ -159,7 +212,7 @@ export function computeRangeAnalytics(
     : isFiniteNum(goals?.profile?.weightKg) && goals.profile!.weightKg > 0
       ? goals.profile!.weightKg
       : null;
-  const proteinPerKg = weight !== null && logged.length > 0 ? avgProtein / weight : null;
+  const proteinPerKg = weight !== null && loggedCount > 0 ? avgProtein / weight : null;
   const fiberPer1000Kcal = avgCalories > 0 ? (avgFiber / avgCalories) * 1000 : null;
 
   return {

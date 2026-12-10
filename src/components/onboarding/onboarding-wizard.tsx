@@ -8,13 +8,7 @@ import { isCloudSyncEnabled, syncWithCentralDb } from '@/lib/db/cloud-sync';
 import { useLocalOnlyConfig } from '@/lib/config/local-only';
 import { leaveLocalOnlyMode } from '@/lib/config/local-only-client';
 import { useLoggerStore } from '@/stores/logger-store';
-import {
-  cmToFeetInches,
-  feetInchesToCm,
-  kgToLb,
-  lbToKg,
-  type UnitSystem,
-} from '@/lib/nutrition/unit-conversion';
+import { cmToFeetInches, feetInchesToCm, kgToLb, lbToKg, type UnitSystem } from '@/lib/nutrition/unit-conversion';
 import {
   ONBOARDING_ACTIVITY_PRESETS,
   ONBOARDING_GOALS,
@@ -39,13 +33,7 @@ import {
   OnboardingStepWelcome,
 } from './onboarding-steps';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
-import {
-  EASE_EXPRESSIVE,
-  SPRING_EXPRESSIVE,
-  SPRING_PILL,
-  isTestEnvironment,
-  triggerHaptic,
-} from '@/lib/motion';
+import { EASE_EXPRESSIVE, SPRING_EXPRESSIVE, SPRING_PILL, isTestEnvironment, triggerHaptic } from '@/lib/motion';
 import type { UserGoals } from '@/types/nutrition';
 
 const TOTAL_STEPS = 5;
@@ -56,16 +44,12 @@ export interface OnboardingWizardProps {
   initialGoals?: UserGoals | null;
 }
 
-function formatWeightForInput(weightKg: number, unitSystem: UnitSystem): string {
-  if (!Number.isFinite(weightKg) || weightKg <= 0) return '';
-  const val = unitSystem === 'imperial' ? kgToLb(weightKg) : weightKg;
-  return String(Number(val.toFixed(1)));
-}
-
-function formatCmForInput(heightCm: number): string {
-  if (!Number.isFinite(heightCm) || heightCm <= 0) return '';
-  return String(Number(heightCm.toFixed(1)));
-}
+const formatWeightForInput = (weightKg: number, unitSystem: UnitSystem): string =>
+  Number.isFinite(weightKg) && weightKg > 0
+    ? String(Number((unitSystem === 'imperial' ? kgToLb(weightKg) : weightKg).toFixed(1)))
+    : '';
+const formatCmForInput = (heightCm: number): string =>
+  Number.isFinite(heightCm) && heightCm > 0 ? String(Number(heightCm.toFixed(1))) : '';
 
 function resolveInitialDraft(initialGoals?: UserGoals | null): OnboardingDraft {
   if (initialGoals && (initialGoals.profile || initialGoals.onboardingCompletedAt)) {
@@ -74,11 +58,7 @@ function resolveInitialDraft(initialGoals?: UserGoals | null): OnboardingDraft {
   return loadOnboardingDraft() ?? createDefaultOnboardingDraft();
 }
 
-export function OnboardingWizard({
-  open,
-  onClose,
-  initialGoals = null,
-}: OnboardingWizardProps) {
+export function OnboardingWizard({ open, onClose, initialGoals = null }: OnboardingWizardProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -86,80 +66,52 @@ export function OnboardingWizard({
   const isTest = isTestEnvironment();
   const noMotion = Boolean(prefersReduced) || isTest;
 
-  const {
-    isLocalOnly,
-    isLockedByServer,
-    allowOnlineFoodSearch,
-    setLocalOnly,
-    setAllowOnlineFoodSearch,
-  } = useLocalOnlyConfig();
+  const { isLocalOnly, isLockedByServer, allowOnlineFoodSearch, setLocalOnly, setAllowOnlineFoodSearch } = useLocalOnlyConfig();
 
-  const [draft, setDraft] = useState<OnboardingDraft>(() =>
-    resolveInitialDraft(initialGoals)
-  );
+  const [draft, setDraft] = useState<OnboardingDraft>(() => resolveInitialDraft(initialGoals));
   const [direction, setDirection] = useState<1 | -1>(1);
-  const [ageInput, setAgeInput] = useState<string>(() => String(draft.age));
-  const [weightInput, setWeightInput] = useState<string>(() =>
-    formatWeightForInput(draft.weightKg, draft.unitSystem)
+  const [ageInput, setAgeInput] = useState(() => String(draft.age));
+  const [weightInput, setWeightInput] = useState(() => formatWeightForInput(draft.weightKg, draft.unitSystem));
+  const [heightCmInput, setHeightCmInput] = useState(() => formatCmForInput(draft.heightCm));
+  const [heightFtInput, setHeightFtInput] = useState(() => String(cmToFeetInches(draft.heightCm).feet));
+  const [heightInInput, setHeightInInput] = useState(() => String(cmToFeetInches(draft.heightCm).inches));
+  const [tweakCaloriesInput, setTweakCaloriesInput] = useState(() =>
+    String(draft.customCalories ?? previewTargetsFromDraft(draft).dailyCalories)
   );
-  const [heightCmInput, setHeightCmInput] = useState<string>(() =>
-    formatCmForInput(draft.heightCm)
+  const [tweakProteinInput, setTweakProteinInput] = useState(() =>
+    String(draft.customProteinG ?? previewTargetsFromDraft(draft).proteinG)
   );
-  const [heightFtInput, setHeightFtInput] = useState<string>(() =>
-    String(cmToFeetInches(draft.heightCm).feet)
-  );
-  const [heightInInput, setHeightInInput] = useState<string>(() =>
-    String(cmToFeetInches(draft.heightCm).inches)
-  );
-  const [tweakCaloriesInput, setTweakCaloriesInput] = useState<string>(() => {
-    const initialPreview = previewTargetsFromDraft(draft);
-    return String(draft.customCalories ?? initialPreview.dailyCalories);
-  });
-  const [tweakProteinInput, setTweakProteinInput] = useState<string>(() => {
-    const initialPreview = previewTargetsFromDraft(draft);
-    return String(draft.customProteinG ?? initialPreview.proteinG);
-  });
   const [showQuickTweak, setShowQuickTweak] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isCheckingSyncSession, setIsCheckingSyncSession] = useState(false);
 
   const hasNativeShowModal =
-    typeof HTMLDialogElement !== 'undefined' &&
-    typeof HTMLDialogElement.prototype.showModal === 'function';
-
-  // Use manual focus trap ONLY when native showModal() isn't supported (e.g., jsdom)
+    typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
   useFocusTrap(panelRef, open && !hasNativeShowModal);
 
-  // Re-hydrate draft each time the wizard opens
   const wasOpenRef = useRef(false);
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       const next = resolveInitialDraft(initialGoals);
       const nextPreview = previewTargetsFromDraft(next);
+      const { feet, inches } = cmToFeetInches(next.heightCm);
       setDraft(next);
       setDirection(1);
       setShowQuickTweak(false);
       setAgeInput(String(next.age));
       setWeightInput(formatWeightForInput(next.weightKg, next.unitSystem));
       setHeightCmInput(formatCmForInput(next.heightCm));
-      const { feet, inches } = cmToFeetInches(next.heightCm);
       setHeightFtInput(String(feet));
       setHeightInInput(String(inches));
-      setTweakCaloriesInput(
-        String(next.customCalories ?? nextPreview.dailyCalories)
-      );
-      setTweakProteinInput(
-        String(next.customProteinG ?? nextPreview.proteinG)
-      );
+      setTweakCaloriesInput(String(next.customCalories ?? nextPreview.dailyCalories));
+      setTweakProteinInput(String(next.customProteinG ?? nextPreview.proteinG));
     }
     wasOpenRef.current = open;
   }, [open, initialGoals]);
 
-  // Open/close native <dialog> top-layer modal cleanly
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
-
     if (open) {
       if (hasNativeShowModal) {
         if (!el.open) {
@@ -173,47 +125,34 @@ export function OnboardingWizard({
         el.setAttribute('open', '');
       }
     } else if (el.open) {
-      if (typeof el.close === 'function') {
-        el.close();
-      } else {
-        el.removeAttribute('open');
-      }
+      if (typeof el.close === 'function') el.close();
+      else el.removeAttribute('open');
     }
   }, [open, hasNativeShowModal]);
 
-  // Fallback Escape handler ONLY when native showModal() isn't available
   useEffect(() => {
     if (!open || hasNativeShowModal) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         onClose();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, hasNativeShowModal, onClose]);
 
-  // Persist draft automatically while open so accidental refreshes keep progress
   useEffect(() => {
-    if (!open) return;
-    saveOnboardingDraft(draft);
+    if (open) saveOnboardingDraft(draft);
   }, [open, draft]);
 
   const activeGoalOption = useMemo(
-    () =>
-      ONBOARDING_GOALS.find((g) => g.id === draft.goalType) ??
-      ONBOARDING_GOALS[1],
+    () => ONBOARDING_GOALS.find((g) => g.id === draft.goalType) ?? ONBOARDING_GOALS[1],
     [draft.goalType]
   );
-
   const previewTargets = useMemo(() => previewTargetsFromDraft(draft), [draft]);
-
   const activeActivityPreset = useMemo(
-    () =>
-      ONBOARDING_ACTIVITY_PRESETS.find(
-        (a) => a.value === draft.activityMultiplier
-      ) ?? ONBOARDING_ACTIVITY_PRESETS[1],
+    () => ONBOARDING_ACTIVITY_PRESETS.find((a) => a.value === draft.activityMultiplier) ?? ONBOARDING_ACTIVITY_PRESETS[1],
     [draft.activityMultiplier]
   );
 
@@ -227,6 +166,9 @@ export function OnboardingWizard({
     }
     return `Estimated from your snapshot and ${routineLabel} routine to keep your energy steady day to day.`;
   }, [activeActivityPreset.title, draft.goalDeltaKcal]);
+
+  const patchFormulaDraft = (patch: Partial<OnboardingDraft>) =>
+    setDraft((prev) => ({ ...prev, ...patch, customCalories: null, customProteinG: null }));
 
   const handleSelectUnitSystem = (nextUnit: UnitSystem) => {
     triggerHaptic(6);
@@ -249,7 +191,6 @@ export function OnboardingWizard({
       return;
     }
     if (!isLocalOnly) return;
-
     setIsCheckingSyncSession(true);
     try {
       // Refuses (and keeps Local-Only Mode) when that would delete an anonymous
@@ -262,92 +203,32 @@ export function OnboardingWizard({
 
   const handleSelectGoal = (goalId: OnboardingGoalType) => {
     triggerHaptic(8);
-    const goalConfig =
-      ONBOARDING_GOALS.find((g) => g.id === goalId) ?? ONBOARDING_GOALS[1];
-    setDraft((prev) => ({
-      ...prev,
-      goalType: goalId,
-      goalDeltaKcal: goalConfig.defaultDeltaKcal,
-      customCalories: null,
-      customProteinG: null,
-    }));
-  };
-
-  const handleSelectPace = (deltaKcal: number) => {
-    triggerHaptic(6);
-    setDraft((prev) => ({
-      ...prev,
-      goalDeltaKcal: deltaKcal,
-      customCalories: null,
-      customProteinG: null,
-    }));
-  };
-
-  const handleSelectSex = (sexValue: 'male' | 'female') => {
-    triggerHaptic(6);
-    setDraft((prev) => ({
-      ...prev,
-      sex: sexValue,
-      customCalories: null,
-      customProteinG: null,
-    }));
-  };
-
-  const handleSelectActivity = (multiplier: number) => {
-    triggerHaptic(6);
-    setDraft((prev) => ({
-      ...prev,
-      activityMultiplier: multiplier,
-      customCalories: null,
-      customProteinG: null,
-    }));
+    const goalConfig = ONBOARDING_GOALS.find((g) => g.id === goalId) ?? ONBOARDING_GOALS[1];
+    patchFormulaDraft({ goalType: goalId, goalDeltaKcal: goalConfig.defaultDeltaKcal });
   };
 
   const handleAgeChange = (raw: string) => {
     setAgeInput(raw);
     const parsed = parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed < 12 || parsed > 120) return;
-    setDraft((prev) => ({
-      ...prev,
-      age: parsed,
-      customCalories: null,
-      customProteinG: null,
-    }));
+    if (Number.isFinite(parsed) && parsed >= 12 && parsed <= 120) patchFormulaDraft({ age: parsed });
   };
 
   const handleAgeBlur = () => {
     const parsed = parseInt(ageInput, 10);
-    if (!Number.isFinite(parsed) || parsed < 12 || parsed > 120) {
-      setAgeInput(String(draft.age));
-    }
+    if (!Number.isFinite(parsed) || parsed < 12 || parsed > 120) setAgeInput(String(draft.age));
   };
 
   const handleWeightChange = (raw: string) => {
     setWeightInput(raw);
     const parsed = parseFloat(raw);
     if (!Number.isFinite(parsed) || parsed <= 0) return;
-    const nextKg =
-      draft.unitSystem === 'imperial'
-        ? Number(lbToKg(parsed).toFixed(2))
-        : Number(parsed.toFixed(2));
-    setDraft((prev) => ({
-      ...prev,
-      weightKg: nextKg,
-      customCalories: null,
-      customProteinG: null,
-    }));
+    patchFormulaDraft({ weightKg: Number((draft.unitSystem === 'imperial' ? lbToKg(parsed) : parsed).toFixed(2)) });
   };
 
   const handleHeightCmChange = (raw: string) => {
     setHeightCmInput(raw);
     const parsed = parseFloat(raw);
-    if (!Number.isFinite(parsed) || parsed < 90 || parsed > 250) return;
-    setDraft((prev) => ({
-      ...prev,
-      heightCm: Number(parsed.toFixed(1)),
-      customCalories: null,
-      customProteinG: null,
-    }));
+    if (Number.isFinite(parsed) && parsed >= 90 && parsed <= 250) patchFormulaDraft({ heightCm: Number(parsed.toFixed(1)) });
   };
 
   const handleImperialHeightChange = (rawFt: string, rawIn: string) => {
@@ -356,153 +237,85 @@ export function OnboardingWizard({
     const ft = parseInt(rawFt, 10);
     if (!Number.isFinite(ft) || ft <= 0) return;
     const inc = parseFloat(rawIn);
-    const safeInc = Number.isFinite(inc) ? Math.max(0, inc) : 0;
-    const nextCm = Number(feetInchesToCm(ft, safeInc).toFixed(1));
-    if (nextCm >= 90 && nextCm <= 250) {
-      setDraft((prev) => ({
-        ...prev,
-        heightCm: nextCm,
-        customCalories: null,
-        customProteinG: null,
-      }));
-    }
+    const nextCm = Number(feetInchesToCm(ft, Number.isFinite(inc) ? Math.max(0, inc) : 0).toFixed(1));
+    if (nextCm >= 90 && nextCm <= 250) patchFormulaDraft({ heightCm: nextCm });
   };
 
   const handleImperialHeightBlur = () => {
     const ft = parseInt(heightFtInput, 10);
     const inc = parseFloat(heightInInput);
     const safeInc = Number.isFinite(inc) ? Math.max(0, inc) : 0;
-    const candidateCm =
-      Number.isFinite(ft) && ft > 0 ? feetInchesToCm(ft, safeInc) : 0;
-    if (candidateCm < 90 || candidateCm > 250) {
-      const normalized = cmToFeetInches(draft.heightCm);
-      setHeightFtInput(String(normalized.feet));
-      setHeightInInput(String(normalized.inches));
-      return;
-    }
-    if (safeInc >= 12) {
-      const normalized = cmToFeetInches(candidateCm);
+    const candidateCm = Number.isFinite(ft) && ft > 0 ? feetInchesToCm(ft, safeInc) : 0;
+    if (candidateCm < 90 || candidateCm > 250 || safeInc >= 12) {
+      const normalized = cmToFeetInches(candidateCm >= 90 && candidateCm <= 250 ? candidateCm : draft.heightCm);
       setHeightFtInput(String(normalized.feet));
       setHeightInInput(String(normalized.inches));
     }
   };
 
-  const handleTweakCaloriesChange = (raw: string) => {
-    setTweakCaloriesInput(raw);
+  const handleTweakChange = (
+    key: 'customCalories' | 'customProteinG',
+    setter: (v: string) => void,
+    min: number,
+    max: number,
+    raw: string
+  ) => {
+    setter(raw);
     const parsed = parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed < 500 || parsed > 10000) return;
-    setDraft((prev) => ({
-      ...prev,
-      customCalories: parsed,
-    }));
+    if (Number.isFinite(parsed) && parsed >= min && parsed <= max) setDraft((prev) => ({ ...prev, [key]: parsed }));
   };
 
-  const handleTweakCaloriesBlur = () => {
-    const trimmed = tweakCaloriesInput.trim();
+  const handleTweakBlur = (
+    key: 'customCalories' | 'customProteinG',
+    previewKey: 'dailyCalories' | 'proteinG',
+    raw: string,
+    setter: (v: string) => void,
+    min: number,
+    max: number
+  ) => {
+    const trimmed = raw.trim();
     if (trimmed === '') {
-      const nextDraft = { ...draft, customCalories: null };
-      const nextPreview = previewTargetsFromDraft(nextDraft);
+      const nextDraft = { ...draft, [key]: null };
       setDraft(nextDraft);
-      setTweakCaloriesInput(String(nextPreview.dailyCalories));
+      setter(String(previewTargetsFromDraft(nextDraft)[previewKey]));
       return;
     }
     const parsed = parseInt(trimmed, 10);
-    if (!Number.isFinite(parsed) || parsed < 500 || parsed > 10000) {
-      setTweakCaloriesInput(
-        String(draft.customCalories ?? previewTargets.dailyCalories)
-      );
-    }
-  };
-
-  const handleTweakProteinChange = (raw: string) => {
-    setTweakProteinInput(raw);
-    const parsed = parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 500) return;
-    setDraft((prev) => ({
-      ...prev,
-      customProteinG: parsed,
-    }));
-  };
-
-  const handleTweakProteinBlur = () => {
-    const trimmed = tweakProteinInput.trim();
-    if (trimmed === '') {
-      const nextDraft = { ...draft, customProteinG: null };
-      const nextPreview = previewTargetsFromDraft(nextDraft);
-      setDraft(nextDraft);
-      setTweakProteinInput(String(nextPreview.proteinG));
-      return;
-    }
-    const parsed = parseInt(trimmed, 10);
-    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 500) {
-      setTweakProteinInput(
-        String(draft.customProteinG ?? previewTargets.proteinG)
-      );
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+      setter(String(draft[key] ?? previewTargets[previewKey]));
     }
   };
 
   const handleToggleQuickTweak = () => {
     triggerHaptic(6);
     setShowQuickTweak((prev) => {
-      const nextOpen = !prev;
-      if (nextOpen) {
-        setTweakCaloriesInput(
-          String(draft.customCalories ?? previewTargets.dailyCalories)
-        );
-        setTweakProteinInput(
-          String(draft.customProteinG ?? previewTargets.proteinG)
-        );
+      if (!prev) {
+        setTweakCaloriesInput(String(draft.customCalories ?? previewTargets.dailyCalories));
+        setTweakProteinInput(String(draft.customProteinG ?? previewTargets.proteinG));
       }
-      return nextOpen;
+      return !prev;
     });
   };
 
   const handleResetQuickTweak = () => {
     triggerHaptic(6);
-    const resetDraft: OnboardingDraft = {
-      ...draft,
-      customCalories: null,
-      customProteinG: null,
-    };
+    const resetDraft: OnboardingDraft = { ...draft, customCalories: null, customProteinG: null };
     const basePreview = previewTargetsFromDraft(resetDraft);
     setDraft(resetDraft);
     setTweakCaloriesInput(String(basePreview.dailyCalories));
     setTweakProteinInput(String(basePreview.proteinG));
   };
 
-  const toggleChip = (
-    field: 'dietaryPreferences' | 'allergies',
-    value: string
-  ) => {
+  const toggleChip = (field: 'dietaryPreferences' | 'allergies', value: string) => {
     triggerHaptic(6);
-    setDraft((prev) => {
-      const current = prev[field];
-      const exists = current.includes(value);
-      return {
-        ...prev,
-        [field]: exists
-          ? current.filter((item) => item !== value)
-          : [...current, value],
-      };
-    });
-  };
-
-  const goNext = () => {
-    triggerHaptic(8);
-    setDirection(1);
     setDraft((prev) => ({
       ...prev,
-      step: Math.min(TOTAL_STEPS, prev.step + 1),
+      [field]: prev[field].includes(value) ? prev[field].filter((i) => i !== value) : [...prev[field], value],
     }));
   };
 
-  const goBack = () => {
-    triggerHaptic(6);
-    setDirection(-1);
-    setDraft((prev) => ({
-      ...prev,
-      step: Math.max(1, prev.step - 1),
-    }));
+  const triggerSyncIfUnlocked = () => {
+    if (isCloudSyncEnabled() && !useLoggerStore.getState().syncAuthLocked) void syncWithCentralDb(db).catch(() => {});
   };
 
   const handleSkip = async () => {
@@ -510,14 +323,10 @@ export function OnboardingWizard({
     setIsSaving(true);
     triggerHaptic(6);
     try {
-      const existing = await db.userGoals.get('active');
-      const skipped = buildSkippedGoalsRecord(existing);
-      await db.userGoals.put(skipped);
+      await db.userGoals.put(buildSkippedGoalsRecord(await db.userGoals.get('active')));
       markOnboardingDismissedLocally();
       clearOnboardingDraft();
-      if (isCloudSyncEnabled() && !useLoggerStore.getState().syncAuthLocked) {
-        void syncWithCentralDb(db).catch(() => {});
-      }
+      triggerSyncIfUnlocked();
       onClose();
     } catch (err) {
       console.error('Failed to persist onboarding dismissal:', err);
@@ -533,14 +342,10 @@ export function OnboardingWizard({
     setIsSaving(true);
     triggerHaptic(12);
     try {
-      const existing = await db.userGoals.get('active');
-      const nextGoals = buildGoalsFromOnboardingDraft(draft, existing);
-      await db.userGoals.put(nextGoals);
+      await db.userGoals.put(buildGoalsFromOnboardingDraft(draft, await db.userGoals.get('active')));
       clearOnboardingDraft();
       clearOnboardingDismissedLocally();
-      if (isCloudSyncEnabled() && !useLoggerStore.getState().syncAuthLocked) {
-        void syncWithCentralDb(db).catch(() => {});
-      }
+      triggerSyncIfUnlocked();
       onClose();
     } catch (err) {
       console.error('Failed to save onboarding plan:', err);
@@ -549,20 +354,12 @@ export function OnboardingWizard({
     }
   };
 
-  if (!open) {
-    return null;
-  }
+  if (!open) return null;
 
   const stepVariants = {
-    enter: (dir: number) =>
-      noMotion
-        ? { opacity: 1, x: 0 }
-        : { opacity: 0, x: dir > 0 ? 32 : -32, scale: 0.99 },
+    enter: (dir: number) => (noMotion ? { opacity: 1, x: 0 } : { opacity: 0, x: dir > 0 ? 32 : -32, scale: 0.99 }),
     center: { opacity: 1, x: 0, scale: 1 },
-    exit: (dir: number) =>
-      noMotion
-        ? { opacity: 0 }
-        : { opacity: 0, x: dir > 0 ? -28 : 28, scale: 0.99 },
+    exit: (dir: number) => (noMotion ? { opacity: 0 } : { opacity: 0, x: dir > 0 ? -28 : 28, scale: 0.99 }),
   };
 
   return (
@@ -583,14 +380,10 @@ export function OnboardingWizard({
         transition={noMotion ? { duration: 0.14 } : SPRING_EXPRESSIVE}
         className="w-full max-w-xl max-h-[92dvh] surface-elevated-sheet rounded-3xl flex flex-col overflow-hidden text-foreground"
       >
-        {/* Top Progress Chrome & Zero-Guilt Skip */}
         <div className="px-5 sm:px-6 pt-5 pb-3 border-b border-border/50 flex items-center justify-between gap-4 shrink-0">
           <div className="flex-1 min-w-0 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span
-                aria-live="polite"
-                className="text-xs font-semibold text-muted-foreground tabular-nums"
-              >
+              <span aria-live="polite" className="text-xs font-semibold text-muted-foreground tabular-nums">
                 Step {draft.step} of {TOTAL_STEPS}
               </span>
             </div>
@@ -607,16 +400,10 @@ export function OnboardingWizard({
                 const isCompleted = stepNum < draft.step;
                 const isCurrent = stepNum === draft.step;
                 return (
-                  <div
-                    key={stepNum}
-                    className="h-1.5 rounded-full bg-surface-sub overflow-hidden"
-                  >
+                  <div key={stepNum} className="h-1.5 rounded-full bg-surface-sub overflow-hidden">
                     <motion.div
                       initial={false}
-                      animate={{
-                        scaleX: isCompleted || isCurrent ? 1 : 0,
-                        opacity: isCompleted ? 0.65 : isCurrent ? 1 : 0,
-                      }}
+                      animate={{ scaleX: isCompleted || isCurrent ? 1 : 0, opacity: isCompleted ? 0.65 : isCurrent ? 1 : 0 }}
                       transition={noMotion ? { duration: 0.12 } : SPRING_PILL}
                       style={{ transformOrigin: 'left center' }}
                       className="h-full w-full rounded-full bg-[var(--macro-calories)]"
@@ -637,13 +424,8 @@ export function OnboardingWizard({
           </button>
         </div>
 
-        {/* Animated Step Body */}
         <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5">
-          <AnimatePresence
-            mode={isTest ? 'sync' : 'wait'}
-            custom={direction}
-            initial={false}
-          >
+          <AnimatePresence mode={isTest ? 'sync' : 'wait'} custom={direction} initial={false}>
             <motion.div
               key={draft.step}
               custom={direction}
@@ -651,11 +433,7 @@ export function OnboardingWizard({
               initial={isTest ? false : 'enter'}
               animate={isTest ? undefined : 'center'}
               exit={isTest ? undefined : 'exit'}
-              transition={
-                noMotion
-                  ? { duration: 0.12 }
-                  : { duration: 0.24, ease: EASE_EXPRESSIVE }
-              }
+              transition={noMotion ? { duration: 0.12 } : { duration: 0.24, ease: EASE_EXPRESSIVE }}
               className="space-y-5"
             >
               {draft.step === 1 ? (
@@ -679,7 +457,10 @@ export function OnboardingWizard({
                   goalDeltaKcal={draft.goalDeltaKcal}
                   activeGoalOption={activeGoalOption}
                   onSelectGoal={handleSelectGoal}
-                  onSelectPace={handleSelectPace}
+                  onSelectPace={(deltaKcal) => {
+                    triggerHaptic(6);
+                    patchFormulaDraft({ goalDeltaKcal: deltaKcal });
+                  }}
                 />
               ) : draft.step === 3 ? (
                 <OnboardingStepSnapshot
@@ -691,14 +472,20 @@ export function OnboardingWizard({
                   heightCmInput={heightCmInput}
                   heightFtInput={heightFtInput}
                   heightInInput={heightInInput}
-                  onSelectSex={handleSelectSex}
+                  onSelectSex={(sex) => {
+                    triggerHaptic(6);
+                    patchFormulaDraft({ sex });
+                  }}
                   onAgeChange={handleAgeChange}
                   onAgeBlur={handleAgeBlur}
                   onWeightChange={handleWeightChange}
                   onHeightCmChange={handleHeightCmChange}
                   onImperialHeightChange={handleImperialHeightChange}
                   onImperialHeightBlur={handleImperialHeightBlur}
-                  onSelectActivity={handleSelectActivity}
+                  onSelectActivity={(activityMultiplier) => {
+                    triggerHaptic(6);
+                    patchFormulaDraft({ activityMultiplier });
+                  }}
                 />
               ) : draft.step === 4 ? (
                 <OnboardingStepFoodStyle
@@ -709,9 +496,7 @@ export function OnboardingWizard({
                   allergies={draft.allergies}
                   dietaryNote={draft.dietaryNote}
                   onToggleChip={toggleChip}
-                  onNoteChange={(note) =>
-                    setDraft((prev) => ({ ...prev, dietaryNote: note }))
-                  }
+                  onNoteChange={(dietaryNote) => setDraft((prev) => ({ ...prev, dietaryNote }))}
                 />
               ) : (
                 <OnboardingStepPlanReveal
@@ -724,22 +509,25 @@ export function OnboardingWizard({
                   tweakProteinInput={tweakProteinInput}
                   onToggleQuickTweak={handleToggleQuickTweak}
                   onResetQuickTweak={handleResetQuickTweak}
-                  onTweakCaloriesChange={handleTweakCaloriesChange}
-                  onTweakCaloriesBlur={handleTweakCaloriesBlur}
-                  onTweakProteinChange={handleTweakProteinChange}
-                  onTweakProteinBlur={handleTweakProteinBlur}
+                  onTweakCaloriesChange={(raw) => handleTweakChange('customCalories', setTweakCaloriesInput, 500, 10000, raw)}
+                  onTweakCaloriesBlur={() => handleTweakBlur('customCalories', 'dailyCalories', tweakCaloriesInput, setTweakCaloriesInput, 500, 10000)}
+                  onTweakProteinChange={(raw) => handleTweakChange('customProteinG', setTweakProteinInput, 20, 500, raw)}
+                  onTweakProteinBlur={() => handleTweakBlur('customProteinG', 'proteinG', tweakProteinInput, setTweakProteinInput, 20, 500)}
                 />
               )}
             </motion.div>
           </AnimatePresence>
         </div>
 
-        {/* Persistent Footer Navigation */}
         <div className="px-5 sm:px-6 py-4 border-t border-border/50 flex items-center justify-between gap-3 shrink-0 bg-surface-elevated/40">
           {draft.step > 1 ? (
             <button
               type="button"
-              onClick={goBack}
+              onClick={() => {
+                triggerHaptic(6);
+                setDirection(-1);
+                setDraft((prev) => ({ ...prev, step: Math.max(1, prev.step - 1) }));
+              }}
               className="touch-target tactile-press inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full liquid-pill-glass text-xs sm:text-sm font-semibold text-foreground"
             >
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
@@ -752,7 +540,11 @@ export function OnboardingWizard({
           {draft.step < TOTAL_STEPS ? (
             <button
               type="button"
-              onClick={goNext}
+              onClick={() => {
+                triggerHaptic(8);
+                setDirection(1);
+                setDraft((prev) => ({ ...prev, step: Math.min(TOTAL_STEPS, prev.step + 1) }));
+              }}
               className="touch-target inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full liquid-pill-primary text-xs sm:text-sm font-semibold"
             >
               <span>{draft.step === 4 ? 'See My Plan' : 'Continue'}</span>

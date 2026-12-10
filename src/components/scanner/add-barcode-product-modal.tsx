@@ -21,22 +21,29 @@ export interface AddBarcodeProductModalProps {
   onSaved?: (item: FoodItem) => void;
 }
 
-const round2 = (val: number): number =>
-  Math.round((val + Number.EPSILON) * 100) / 100;
+type NutrientKey = 'calories' | 'protein' | 'carbs' | 'fat' | 'fiber' | 'sodiumMg';
+const NUTRIENT_FIELDS: Array<{ key: NutrientKey; id: string; label: string; ariaLabel: string; required?: boolean }> = [
+  { key: 'calories', id: 'calories', label: 'Calories (kcal) *', ariaLabel: 'Calories', required: true },
+  { key: 'protein', id: 'protein', label: 'Protein (g) *', ariaLabel: 'Protein', required: true },
+  { key: 'carbs', id: 'carbs', label: 'Carbs (g)', ariaLabel: 'Carbs' },
+  { key: 'fat', id: 'fat', label: 'Fat (g)', ariaLabel: 'Fat' },
+  { key: 'fiber', id: 'fiber', label: 'Fiber (g)', ariaLabel: 'Fiber' },
+  { key: 'sodiumMg', id: 'sodium', label: 'Sodium (mg)', ariaLabel: 'Sodium' },
+];
+const EMPTY_NUTRIENTS: Record<NutrientKey, string> = {
+  calories: '', protein: '', carbs: '', fat: '', fiber: '', sodiumMg: '',
+};
+const INPUT_CLS =
+  'w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground';
+const round2 = (val: number): number => Math.round((val + Number.EPSILON) * 100) / 100;
 
 export function AddBarcodeProductModal({
-  open,
-  barcode,
-  date,
-  mealSlot,
-  onClose,
-  onSaved,
+  open, barcode, date, mealSlot, onClose, onSaved,
 }: AddBarcodeProductModalProps) {
   const storeDate = useLoggerStore((s) => s.activeDate);
   const storeMealSlot = useLoggerStore((s) => s.activeMealSlot);
   const syncAuthLocked = useLoggerStore((s) => s.syncAuthLocked);
   const { isLocalOnly } = useLocalOnlyConfig();
-
   const effectiveDate = date ?? storeDate ?? '2026-11-14';
   const effectiveMealSlot = mealSlot ?? storeMealSlot ?? 'log';
 
@@ -45,31 +52,19 @@ export function AddBarcodeProductModal({
   const [servingSize, setServingSize] = useState('100');
   const [servingUnit, setServingUnit] = useState<'g' | 'ml' | 'serving'>('g');
   const [servingWeightGrams, setServingWeightGrams] = useState('');
-  const [calories, setCalories] = useState('');
-  const [protein, setProtein] = useState('');
-  const [carbs, setCarbs] = useState('');
-  const [fat, setFat] = useState('');
-  const [fiber, setFiber] = useState('');
-  const [sodiumMg, setSodiumMg] = useState('');
-
+  const [nutrients, setNutrients] = useState<Record<NutrientKey, string>>(EMPTY_NUTRIENTS);
   const [isOcrLoading, setIsOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [servingError, setServingError] = useState<string | null>(null);
   const [touchedName, setTouchedName] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Keyboard Escape listener
   useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
   if (!open) return null;
@@ -81,7 +76,6 @@ export function AddBarcodeProductModal({
 
     setIsOcrLoading(true);
     setOcrError(null);
-
     try {
       const imageDataUrl = await compressImageToJpeg(file, 1024, 0.8);
       const res = await fetch('/api/ai/label-ocr', {
@@ -89,46 +83,31 @@ export function AddBarcodeProductModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageDataUrl }),
       });
-
       if (res.status === 401) {
         useLoggerStore.getState().setSyncAuthLocked(true);
         setOcrError('Sync & AI locked. Unlock below to scan nutrition labels.');
         return;
       }
-
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        const detail =
-          typeof errData?.error === 'string' && errData.error.trim()
-            ? `: ${errData.error.trim()}`
-            : '';
+        const detail = typeof errData?.error === 'string' && errData.error.trim() ? `: ${errData.error.trim()}` : '';
         throw new Error(`OCR service failed (${res.status})${detail}`);
       }
-
       const data = await res.json();
       if (data.name) setName(data.name);
       if (data.brand) setBrand(data.brand);
-      if (data.servingSize !== undefined)
-        setServingSize(String(data.servingSize));
-      if (
-        data.servingUnit &&
-        ['g', 'ml', 'serving'].includes(data.servingUnit)
-      ) {
-        setServingUnit(data.servingUnit as 'g' | 'ml' | 'serving');
-      }
-      if (data.servingWeightGrams !== undefined) {
-        setServingWeightGrams(String(data.servingWeightGrams));
-      }
-      if (data.calories !== undefined) setCalories(String(data.calories));
-      if (data.protein !== undefined) setProtein(String(data.protein));
-      if (data.carbs !== undefined) setCarbs(String(data.carbs));
-      if (data.fat !== undefined) setFat(String(data.fat));
-      if (data.fiber !== undefined) setFiber(String(data.fiber));
-      if (data.sodiumMg !== undefined) setSodiumMg(String(data.sodiumMg));
+      if (data.servingSize !== undefined) setServingSize(String(data.servingSize));
+      if (data.servingUnit && ['g', 'ml', 'serving'].includes(data.servingUnit)) setServingUnit(data.servingUnit);
+      if (data.servingWeightGrams !== undefined) setServingWeightGrams(String(data.servingWeightGrams));
+      setNutrients((prev) => {
+        const next = { ...prev };
+        for (const f of NUTRIENT_FIELDS) {
+          if (data[f.key] !== undefined) next[f.key] = String(data[f.key]);
+        }
+        return next;
+      });
     } catch (err: unknown) {
-      setOcrError(
-        err instanceof Error ? err.message : 'Failed to scan nutrition label.'
-      );
+      setOcrError(err instanceof Error ? err.message : 'Failed to scan nutrition label.');
     } finally {
       setIsOcrLoading(false);
       if (e.target) e.target.value = '';
@@ -142,53 +121,25 @@ export function AddBarcodeProductModal({
     setIsSaving(true);
     try {
       const cleanBarcode = barcode.trim();
-      const rawServingSize = parseFloat(servingSize);
-      if (!Number.isFinite(rawServingSize) || rawServingSize <= 0) {
-        setServingError(
-          'Serving size must be a positive number. Enter a value above 0 matching the package label.'
-        );
+      const parsedSize = parseFloat(servingSize);
+      if (!Number.isFinite(parsedSize) || parsedSize <= 0) {
+        setServingError('Serving size must be a positive number. Enter a value above 0 matching the package label.');
         return;
       }
       setServingError(null);
-      const parsedSize = rawServingSize;
-      const parsedCal = Math.max(0, parseFloat(calories) || 0);
-      const parsedP = Math.max(0, parseFloat(protein) || 0);
-      const parsedC = Math.max(0, parseFloat(carbs) || 0);
-      const parsedF = Math.max(0, parseFloat(fat) || 0);
-      const parsedFib = Math.max(0, parseFloat(fiber) || 0);
-      const parsedSod =
-        sodiumMg.trim() !== ''
-          ? Math.max(0, parseFloat(sodiumMg) || 0)
-          : undefined;
-      const rawWeight =
-        servingWeightGrams.trim() !== ''
-          ? parseFloat(servingWeightGrams)
-          : undefined;
-      const validWeight =
-        rawWeight !== undefined && Number.isFinite(rawWeight) && rawWeight > 0
-          ? round2(rawWeight)
-          : undefined;
+      const parsePos = (v: string) => Math.max(0, parseFloat(v) || 0);
+      const parsedCal = parsePos(nutrients.calories);
+      const parsedP = parsePos(nutrients.protein);
+      const parsedC = parsePos(nutrients.carbs);
+      const parsedF = parsePos(nutrients.fat);
+      const parsedFib = parsePos(nutrients.fiber);
+      const parsedSod = nutrients.sodiumMg.trim() !== '' ? parsePos(nutrients.sodiumMg) : undefined;
+      const rawWeight = servingWeightGrams.trim() !== '' ? parseFloat(servingWeightGrams) : undefined;
+      const validWeight = rawWeight !== undefined && Number.isFinite(rawWeight) && rawWeight > 0 ? round2(rawWeight) : undefined;
 
-      let basis: NutritionBasis;
-      let factor = 1;
-
-      if (servingUnit === 'ml') {
-        basis = 'per100ml';
-        factor = parsedSize > 0 ? 100 / parsedSize : 1;
-      } else if (servingUnit === 'serving') {
-        basis = 'perServing';
-        factor = 1;
-      } else {
-        basis = 'per100g';
-        factor = parsedSize > 0 ? 100 / parsedSize : 1;
-      }
-
-      const servingOptions = buildServingOptions({
-        basis,
-        servingSize: parsedSize,
-        servingUnit,
-        servingWeightGrams: validWeight,
-      });
+      const basis: NutritionBasis = servingUnit === 'ml' ? 'per100ml' : servingUnit === 'serving' ? 'perServing' : 'per100g';
+      const factor = basis === 'perServing' ? 1 : 100 / parsedSize;
+      const servingOptions = buildServingOptions({ basis, servingSize: parsedSize, servingUnit, servingWeightGrams: validWeight });
 
       const foodItem: FoodItem = {
         id: `custom_barcode:${cleanBarcode}`,
@@ -199,9 +150,7 @@ export function AddBarcodeProductModal({
         basis,
         servingSize: parsedSize,
         servingUnit,
-        ...(validWeight !== undefined
-          ? { servingWeightGrams: validWeight }
-          : {}),
+        ...(validWeight !== undefined ? { servingWeightGrams: validWeight } : {}),
         ...(servingOptions ? { servingOptions } : {}),
         nutrientsPerBasis: {
           calories: round2(parsedCal * factor),
@@ -210,8 +159,7 @@ export function AddBarcodeProductModal({
           fat: round2(parsedF * factor),
           fiber: round2(parsedFib * factor),
         },
-        micronutrientsPerBasis:
-          parsedSod !== undefined ? { sodiumMg: round2(parsedSod * factor) } : {},
+        micronutrientsPerBasis: parsedSod !== undefined ? { sodiumMg: round2(parsedSod * factor) } : {},
         updatedAt: Date.now(),
       };
 
@@ -239,7 +187,6 @@ export function AddBarcodeProductModal({
         await db.foodsCache.put(foodItem);
         await db.foodLogs.add(logEntry);
       });
-
       triggerHaptic(10);
       onSaved?.(foodItem);
       onClose();
@@ -262,16 +209,10 @@ export function AddBarcodeProductModal({
         className="w-full max-w-lg mx-auto surface-elevated-sheet rounded-t-3xl sm:rounded-3xl px-4 sm:px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-5 animate-sheet-in sm:animate-modal-in max-h-[90dvh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div
-          className="w-9 h-1 rounded-full bg-border mx-auto mb-3 shrink-0 sm:hidden"
-          aria-hidden="true"
-        />
-        {/* Header */}
+        <div className="w-9 h-1 rounded-full bg-border mx-auto mb-3 shrink-0 sm:hidden" aria-hidden="true" />
         <div className="flex items-center justify-between pb-3 border-b border-border">
           <div>
-            <h2 className="text-sm font-semibold text-foreground">
-              Add Missing Product
-            </h2>
+            <h2 className="text-sm font-semibold text-foreground">Add Missing Product</h2>
             <p className="text-[11px] text-muted-foreground font-mono">
               Barcode: <span className="text-foreground">{barcode}</span>
             </p>
@@ -286,18 +227,9 @@ export function AddBarcodeProductModal({
           </button>
         </div>
 
-        {/* AI OCR Scan Header Button */}
         {!isLocalOnly && (
           <div className="pt-3 pb-2 space-y-2">
-            <input
-              ref={fileInputRef}
-              data-testid="ocr-file-input"
-              type="file"
-              accept="image/*"
-              aria-label="Upload nutrition label"
-              className="hidden"
-              onChange={handleOcrFile}
-            />
+            <input ref={fileInputRef} data-testid="ocr-file-input" type="file" accept="image/*" aria-label="Upload nutrition label" className="hidden" onChange={handleOcrFile} />
             <button
               type="button"
               disabled={isOcrLoading}
@@ -305,43 +237,20 @@ export function AddBarcodeProductModal({
               className="tactile-press w-full py-2.5 px-4 rounded-full bg-[var(--macro-calories)]/15 hover:bg-[var(--macro-calories)]/25 text-[var(--macro-calories)] font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-50"
             >
               {isOcrLoading ? (
-                <Loader2
-                  className="w-4 h-4 animate-spin text-[var(--macro-calories)]"
-                  aria-hidden="true"
-                />
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--macro-calories)]" aria-hidden="true" />
               ) : (
-                <Sparkles
-                  className="w-4 h-4 text-[var(--macro-calories)]"
-                  aria-hidden="true"
-                />
+                <Sparkles className="w-4 h-4 text-[var(--macro-calories)]" aria-hidden="true" />
               )}
-              <span>
-                {isOcrLoading
-                  ? 'Scanning Label with AI...'
-                  : 'Scan Nutrition Label (AI OCR)'}
-              </span>
+              <span>{isOcrLoading ? 'Scanning Label with AI...' : 'Scan Nutrition Label (AI OCR)'}</span>
             </button>
-
-            {syncAuthLocked && (
-              <SyncUnlockCard
-                compact
-                onUnlocked={() => {
-                  setOcrError(null);
-                }}
-              />
-            )}
-
+            {syncAuthLocked && <SyncUnlockCard compact onUnlocked={() => setOcrError(null)} />}
             {ocrError && !syncAuthLocked && (
               <div className="p-2.5 rounded-xl bg-surface-sub border border-border text-[var(--neutral-over)] text-xs flex items-start gap-2">
-                <AlertCircle
-                  className="w-4 h-4 shrink-0 mt-0.5"
-                  aria-hidden="true"
-                />
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="space-y-0.5">
                   <p>{ocrError}</p>
                   <p className="text-[11px] text-muted-foreground">
-                    Check AI service setup in Settings or enter the label
-                    nutrition values manually below.
+                    Check AI service setup in Settings or enter the label nutrition values manually below.
                   </p>
                 </div>
               </div>
@@ -349,20 +258,9 @@ export function AddBarcodeProductModal({
           </div>
         )}
 
-        {/* Form */}
-        <form
-          noValidate
-          onSubmit={handleSaveAndLog}
-          className="flex-1 overflow-y-auto overscroll-contain space-y-3 pt-1 pr-0.5"
-        >
-          {/* Product Name */}
+        <form noValidate onSubmit={handleSaveAndLog} className="flex-1 overflow-y-auto overscroll-contain space-y-3 pt-1 pr-0.5">
           <div className="space-y-1">
-            <label
-              htmlFor="product-name"
-              className="text-xs font-semibold text-foreground"
-            >
-              Product Name *
-            </label>
+            <label htmlFor="product-name" className="text-xs font-semibold text-foreground">Product Name *</label>
             <input
               id="product-name"
               aria-label="Product Name"
@@ -373,23 +271,15 @@ export function AddBarcodeProductModal({
               onChange={(e) => setName(e.target.value)}
               onBlur={() => setTouchedName(true)}
               placeholder="e.g. Whey Isolate, Greek Yogurt"
-              className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground placeholder:text-muted-foreground/50"
+              className={`${INPUT_CLS} placeholder:text-muted-foreground/50`}
             />
             {touchedName && !name.trim() && (
-              <p className="text-[11px] text-[var(--neutral-over)]">
-                Enter the product name from the package front to enable saving.
-              </p>
+              <p className="text-[11px] text-[var(--neutral-over)]">Enter the product name from the package front to enable saving.</p>
             )}
           </div>
 
-          {/* Brand */}
           <div className="space-y-1">
-            <label
-              htmlFor="brand"
-              className="text-xs font-semibold text-foreground"
-            >
-              Brand
-            </label>
+            <label htmlFor="brand" className="text-xs font-semibold text-foreground">Brand</label>
             <input
               id="brand"
               aria-label="Brand"
@@ -397,19 +287,13 @@ export function AddBarcodeProductModal({
               value={brand}
               onChange={(e) => setBrand(e.target.value)}
               placeholder="e.g. Optimum Nutrition, Chobani"
-              className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground placeholder:text-muted-foreground/50"
+              className={`${INPUT_CLS} placeholder:text-muted-foreground/50`}
             />
           </div>
 
-          {/* Serving Size, Unit & Optional Gram Weight */}
           <div className="grid grid-cols-3 gap-2">
             <div className="space-y-1">
-              <label
-                htmlFor="serving-size"
-                className="text-xs font-semibold text-foreground"
-              >
-                Serving Size *
-              </label>
+              <label htmlFor="serving-size" className="text-xs font-semibold text-foreground">Serving Size *</label>
               <input
                 id="serving-size"
                 aria-label="Serving Size"
@@ -418,36 +302,24 @@ export function AddBarcodeProductModal({
                 min="0.001"
                 required
                 value={servingSize}
-                onChange={(e) => {
-                  setServingSize(e.target.value);
-                  setServingError(null);
-                }}
+                onChange={(e) => { setServingSize(e.target.value); setServingError(null); }}
                 onBlur={() => {
                   const parsed = parseFloat(servingSize);
                   if (!Number.isFinite(parsed) || parsed <= 0) {
-                    setServingError(
-                      'Serving size must be a positive number. Enter a value above 0 matching the package label.'
-                    );
+                    setServingError('Serving size must be a positive number. Enter a value above 0 matching the package label.');
                   }
                 }}
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
+                className={`${INPUT_CLS} tabular-nums`}
               />
             </div>
             <div className="space-y-1">
-              <label
-                htmlFor="serving-unit"
-                className="text-xs font-semibold text-foreground"
-              >
-                Serving Unit *
-              </label>
+              <label htmlFor="serving-unit" className="text-xs font-semibold text-foreground">Serving Unit *</label>
               <select
                 id="serving-unit"
                 aria-label="Serving Unit"
                 value={servingUnit}
-                onChange={(e) =>
-                  setServingUnit(e.target.value as 'g' | 'ml' | 'serving')
-                }
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground"
+                onChange={(e) => setServingUnit(e.target.value as 'g' | 'ml' | 'serving')}
+                className={INPUT_CLS}
               >
                 <option value="g">g</option>
                 <option value="ml">ml</option>
@@ -455,12 +327,7 @@ export function AddBarcodeProductModal({
               </select>
             </div>
             <div className="space-y-1">
-              <label
-                htmlFor="serving-weight"
-                className="text-xs font-semibold text-foreground"
-              >
-                Weight (g)
-              </label>
+              <label htmlFor="serving-weight" className="text-xs font-semibold text-foreground">Weight (g)</label>
               <input
                 id="serving-weight"
                 aria-label="Weight (g)"
@@ -470,160 +337,40 @@ export function AddBarcodeProductModal({
                 value={servingWeightGrams}
                 onChange={(e) => setServingWeightGrams(e.target.value)}
                 placeholder="Optional"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums placeholder:text-muted-foreground/50"
+                className={`${INPUT_CLS} tabular-nums placeholder:text-muted-foreground/50`}
               />
             </div>
           </div>
-          {servingError && (
-            <p className="text-[11px] text-[var(--neutral-over)]">
-              {servingError}
-            </p>
-          )}
+          {servingError && <p className="text-[11px] text-[var(--neutral-over)]">{servingError}</p>}
 
-          {/* Calories & Protein */}
           <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="calories"
-                className="text-xs font-semibold text-foreground"
-              >
-                Calories (kcal) *
-              </label>
-              <input
-                id="calories"
-                aria-label="Calories"
-                type="number"
-                step="any"
-                min="0"
-                required
-                value={calories}
-                onChange={(e) => setCalories(e.target.value)}
-                placeholder="0"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
-              />
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="protein"
-                className="text-xs font-semibold text-foreground"
-              >
-                Protein (g) *
-              </label>
-              <input
-                id="protein"
-                aria-label="Protein"
-                type="number"
-                step="any"
-                min="0"
-                required
-                value={protein}
-                onChange={(e) => setProtein(e.target.value)}
-                placeholder="0"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
-              />
-            </div>
+            {NUTRIENT_FIELDS.map((f) => (
+              <div key={f.key} className="space-y-1">
+                <label htmlFor={f.id} className="text-xs font-semibold text-foreground">{f.label}</label>
+                <input
+                  id={f.id}
+                  aria-label={f.ariaLabel}
+                  type="number"
+                  step="any"
+                  min="0"
+                  required={f.required}
+                  value={nutrients[f.key]}
+                  onChange={(e) => setNutrients((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                  placeholder="0"
+                  className={`${INPUT_CLS} tabular-nums`}
+                />
+              </div>
+            ))}
           </div>
 
-          {/* Carbs & Fat */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="carbs"
-                className="text-xs font-semibold text-foreground"
-              >
-                Carbs (g)
-              </label>
-              <input
-                id="carbs"
-                aria-label="Carbs"
-                type="number"
-                step="any"
-                min="0"
-                value={carbs}
-                onChange={(e) => setCarbs(e.target.value)}
-                placeholder="0"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
-              />
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="fat"
-                className="text-xs font-semibold text-foreground"
-              >
-                Fat (g)
-              </label>
-              <input
-                id="fat"
-                aria-label="Fat"
-                type="number"
-                step="any"
-                min="0"
-                value={fat}
-                onChange={(e) => setFat(e.target.value)}
-                placeholder="0"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
-              />
-            </div>
-          </div>
-
-          {/* Fiber & Sodium */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <label
-                htmlFor="fiber"
-                className="text-xs font-semibold text-foreground"
-              >
-                Fiber (g)
-              </label>
-              <input
-                id="fiber"
-                aria-label="Fiber"
-                type="number"
-                step="any"
-                min="0"
-                value={fiber}
-                onChange={(e) => setFiber(e.target.value)}
-                placeholder="0"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
-              />
-            </div>
-            <div className="space-y-1">
-              <label
-                htmlFor="sodium"
-                className="text-xs font-semibold text-foreground"
-              >
-                Sodium (mg)
-              </label>
-              <input
-                id="sodium"
-                aria-label="Sodium"
-                type="number"
-                step="any"
-                min="0"
-                value={sodiumMg}
-                onChange={(e) => setSodiumMg(e.target.value)}
-                placeholder="0"
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-xl bg-surface-sub border border-border focus:border-border-focus focus:outline-none text-foreground tabular-nums"
-              />
-            </div>
-          </div>
-
-          {/* Submit Button */}
           <div className="pt-3 pb-1">
             <button
               type="submit"
               disabled={isSaving || !name.trim()}
               className="tactile-press w-full py-2.5 px-4 rounded-full bg-foreground text-background font-semibold text-xs hover:opacity-90 disabled:opacity-50 flex items-center justify-center gap-1.5 shadow-xs"
             >
-              {isSaving ? (
-                <Loader2
-                  className="w-3.5 h-3.5 animate-spin"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
-              )}
-              <span>Save & Log</span>
+              {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> : <Save className="w-3.5 h-3.5" aria-hidden="true" />}
+              <span>Save &amp; Log</span>
             </button>
           </div>
         </form>

@@ -19,7 +19,9 @@ import {
 } from '@/lib/foods/catalog-paths';
 import { normalizeBarcode } from '@/lib/foods/dedup';
 import {
-  PREP_MODIFIERS,
+  buildFtsMatchPlan,
+  FTS_CANDIDATE_QUERY_SQL,
+  ftsInnerCandidateLimit,
   rankCandidates,
   rowRecordToCatalogFoodRow,
   sanitizeFtsQuery,
@@ -32,6 +34,9 @@ import {
 } from '@/lib/foods/fts-ranker-wasm';
 
 export { sanitizeFtsQuery, getActiveCatalogManifest, getActiveCatalogGzipPath };
+
+const SEARCH_CACHE_MAX = 256;
+const searchResultCache = new Map<string, FoodItem[]>();
 
 let cachedClient: Client | null = null;
 let cachedEnvCatalogDir: string | undefined = undefined;
@@ -93,6 +98,7 @@ export function resetServerCatalogCache(): void {
   cachedClient = null;
   cachedEnvCatalogDir = undefined;
   initClientPromise = null;
+  searchResultCache.clear();
 }
 
 async function getCatalogClient(): Promise<Client | null> {
@@ -116,6 +122,9 @@ async function getCatalogClient(): Promise<Client | null> {
     const normalizedPath = dbPath.replace(/\\/g, '/');
     const client = createClient({ url: `file:${normalizedPath}` });
     await client.execute('PRAGMA query_only = ON');
+    await client.execute('PRAGMA temp_store = MEMORY');
+    await client.execute('PRAGMA cache_size = -64000');
+    await client.execute('PRAGMA mmap_size = 268435456').catch(() => undefined);
 
     // Warm the Rust-WASM FTS5 candidate ranker in the background/before first search;
     // falls back transparently to TypeScript if the .wasm binary is unavailable.
@@ -152,13 +161,8 @@ async function runFtsMatchQuery(
   if (!matchExpr) return [];
   try {
     const res = await client.execute({
-      sql: `SELECT f.rowid, f.*, bm25(foods_fts, 10.0, 5.0, 4.0, 1.0) AS fts_bm25
-            FROM foods_fts
-            JOIN foods f ON f.rowid = foods_fts.rowid
-            WHERE foods_fts MATCH ?
-            ORDER BY (fts_bm25 - (f.search_rank * 0.05) + (f.accuracy_tier * 1.2)) ASC
-            LIMIT ?`,
-      args: [matchExpr, fetchLimit],
+      sql: FTS_CANDIDATE_QUERY_SQL,
+      args: [matchExpr, ftsInnerCandidateLimit(fetchLimit), fetchLimit],
     });
     return res.rows.map((r) => ({
       row: toCatalogFoodRow(r),
@@ -176,59 +180,36 @@ export async function searchServerCatalog(
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return [];
 
+  const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 20)));
+  const regionKey = options?.region ? options.region.trim().toUpperCase() : '';
+  const cacheKey = `${tokens.join(' ')}|${limit}|${regionKey}`;
+
+  const currentEnvDir = process.env.FOOD_CATALOG_DIR?.trim();
+  if (cachedClient && cachedEnvCatalogDir === currentEnvDir) {
+    const cached = searchResultCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU recency
+      searchResultCache.delete(cacheKey);
+      searchResultCache.set(cacheKey, cached);
+      return cached.slice();
+    }
+  }
+
   const client = await getCatalogClient();
   if (!client) return [];
 
-  const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 20)));
   const fetchLimit = Math.max(limit * 5, 80);
-
   const candidates = new Map<string, CandidateRow>();
-  const mergeCandidates = (rows: CandidateRow[]) => {
-    for (const item of rows) {
+  const matchPlan = buildFtsMatchPlan(tokens);
+
+  for (let i = 0; i < matchPlan.length; i++) {
+    if (i > 0 && candidates.size >= 5) break;
+    const rows = await runFtsMatchQuery(client, matchPlan[i], fetchLimit);
+    for (let j = 0; j < rows.length; j++) {
+      const item = rows[j];
       const existing = candidates.get(item.row.id);
       if (!existing || item.bm25 < existing.bm25) {
         candidates.set(item.row.id, item);
-      }
-    }
-  };
-
-  // Primary strict AND prefix query
-  const strictMatch = tokens.map((t) => `"${t}"*`).join(' ');
-  mergeCandidates(await runFtsMatchQuery(client, strictMatch, fetchLimit));
-
-  // Secondary fallbacks when strict query returns < 5 hits
-  const canFallback = tokens.length >= 2 || tokens.some((t) => t.length >= 4);
-  if (candidates.size < 5 && canFallback) {
-    // Fallback 1: Strip prep modifiers
-    const coreTokens = tokens.filter((t) => !PREP_MODIFIERS.has(t));
-    if (coreTokens.length > 0 && coreTokens.length < tokens.length) {
-      const strippedMatch = coreTokens.map((t) => `"${t}"*`).join(' ');
-      mergeCandidates(await runFtsMatchQuery(client, strippedMatch, fetchLimit));
-    }
-
-    // Fallback 2: 3-char prefix AND match for typo tolerance (uses FTS5 prefix='2 3' index)
-    // Run before relaxed OR so multi-token typos like "chiken brest" match both tokens
-    // instead of being drowned out by single-token OR hits (e.g. "brest" in French products).
-    if (candidates.size < 5) {
-      const prefixTokens = tokens.map((t) => (t.length >= 3 ? t.slice(0, 3) : t));
-      const uniquePrefixes = Array.from(new Set(prefixTokens));
-      const prefixAndMatch = uniquePrefixes.map((t) => `"${t}"*`).join(' ');
-      mergeCandidates(await runFtsMatchQuery(client, prefixAndMatch, fetchLimit));
-    }
-
-    // Fallback 3: Relaxed OR prefix query
-    if (candidates.size < 5 && tokens.length >= 2) {
-      const orMatch = tokens.map((t) => `"${t}"*`).join(' OR ');
-      mergeCandidates(await runFtsMatchQuery(client, orMatch, fetchLimit));
-    }
-
-    // Fallback 4: 3-char prefix OR match
-    if (candidates.size < 5 && tokens.length >= 2) {
-      const prefixTokens = tokens.map((t) => (t.length >= 3 ? t.slice(0, 3) : t));
-      const uniquePrefixes = Array.from(new Set(prefixTokens));
-      if (uniquePrefixes.length >= 2) {
-        const prefixOrMatch = uniquePrefixes.map((t) => `"${t}"*`).join(' OR ');
-        mergeCandidates(await runFtsMatchQuery(client, prefixOrMatch, fetchLimit));
       }
     }
   }
@@ -240,7 +221,13 @@ export async function searchServerCatalog(
     region: options?.region,
   });
 
-  return ranked.map((row) => catalogRowToFoodItem(row));
+  const result = ranked.map((row) => catalogRowToFoodItem(row));
+  if (searchResultCache.size >= SEARCH_CACHE_MAX) {
+    const oldest = searchResultCache.keys().next().value;
+    if (oldest !== undefined) searchResultCache.delete(oldest);
+  }
+  searchResultCache.set(cacheKey, result);
+  return result.slice();
 }
 
 export async function lookupServerCatalogBarcode(barcode: string): Promise<FoodItem | null> {

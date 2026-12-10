@@ -1,4 +1,3 @@
-import { aggregateDailySummary } from '@/lib/nutrition/daily-summary';
 import { resolveGoalsForDate } from '@/lib/nutrition/goals';
 import { KG_TO_LB } from '@/lib/nutrition/unit-conversion';
 import type { FoodLogEntry, UserGoals, WeightLogEntry } from '@/types/nutrition';
@@ -100,11 +99,6 @@ function toIsoTimestamp(ms: number | undefined): string {
   return new Date(ms).toISOString();
 }
 
-function serializeCsv(headers: readonly string[], rows: readonly unknown[][]): string {
-  const allRows = [headers, ...rows];
-  return allRows.map((row) => row.map(escapeCsvCell).join(',')).join('\n');
-}
-
 /**
  * Escapes a single CSV cell according to RFC 4180 and neutralizes leading
  * spreadsheet formula-injection characters (`=`, `+`, `-`, `@`, `\t`, `\r`)
@@ -133,49 +127,64 @@ export function escapeCsvCell(value: unknown): string {
   return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
+const ALL_MICRO_KEYS = [...EXTENDED_MICRO_KEYS, ...RDA_MICRO_KEYS] as const;
+const FOOD_LOGS_HEADER_LINE = FOOD_LOGS_HEADERS.map(escapeCsvCell).join(',');
+const DAILY_SUMMARY_HEADER_LINE = DAILY_SUMMARY_HEADERS.map(escapeCsvCell).join(',');
+const WEIGHT_LOGS_HEADER_LINE = WEIGHT_LOGS_HEADERS.map(escapeCsvCell).join(',');
+
+function cmpStr(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * Builds a chronologically ordered, formula-safe CSV of all logged food entries.
  */
 export function buildFoodLogsCsv(logs: FoodLogEntry[]): string {
   const ordered = [...(logs ?? [])].sort(
     (a, b) =>
-      a.date.localeCompare(b.date) ||
+      cmpStr(a.date, b.date) ||
       (a.createdAt ?? 0) - (b.createdAt ?? 0) ||
-      a.id.localeCompare(b.id)
+      cmpStr(a.id, b.id)
   );
 
-  const allMicroKeys = [...EXTENDED_MICRO_KEYS, ...RDA_MICRO_KEYS];
+  const lines = new Array<string>(ordered.length + 1);
+  lines[0] = FOOD_LOGS_HEADER_LINE;
 
-  const rows = ordered.map((entry) => {
+  for (let i = 0; i < ordered.length; i++) {
+    const entry = ordered[i];
     const snap = entry.nutritionSnapshot;
     const carbs = Number.isFinite(snap?.carbs) ? snap.carbs : 0;
     const fiber = Number.isFinite(snap?.fiber) ? snap.fiber : 0;
     const netCarbsG = Math.max(0, round1(carbs - fiber));
     const micros = snap?.micros;
 
-    return [
-      entry.date,
-      toIsoTimestamp(entry.createdAt),
-      entry.id,
-      entry.name,
-      entry.source,
-      entry.amount,
-      entry.unit,
-      snap?.calories ?? 0,
-      snap?.protein ?? 0,
-      carbs,
-      snap?.fat ?? 0,
-      fiber,
-      netCarbsG,
-      ...allMicroKeys.map((key) => {
-        const val = micros?.[key];
-        return typeof val === 'number' && Number.isFinite(val) ? val : '';
-      }),
-      entry.note ?? '',
-    ];
-  });
+    let line =
+      `${escapeCsvCell(entry.date)},${escapeCsvCell(toIsoTimestamp(entry.createdAt))},` +
+      `${escapeCsvCell(entry.id)},${escapeCsvCell(entry.name)},${escapeCsvCell(entry.source)},` +
+      `${escapeCsvCell(entry.amount)},${escapeCsvCell(entry.unit)},` +
+      `${escapeCsvCell(snap?.calories ?? 0)},${escapeCsvCell(snap?.protein ?? 0)},` +
+      `${escapeCsvCell(carbs)},${escapeCsvCell(snap?.fat ?? 0)},${escapeCsvCell(fiber)},${escapeCsvCell(netCarbsG)}`;
 
-  return serializeCsv(FOOD_LOGS_HEADERS, rows);
+    for (let k = 0; k < ALL_MICRO_KEYS.length; k++) {
+      const val = micros?.[ALL_MICRO_KEYS[k]];
+      line += typeof val === 'number' && Number.isFinite(val) ? `,${Object.is(val, -0) ? '0' : val}` : ',';
+    }
+    line += `,${escapeCsvCell(entry.note ?? '')}`;
+    lines[i + 1] = line;
+  }
+
+  return lines.join('\n');
+}
+
+const SUMMARY_MICRO_ORDER = [
+  ...EXTENDED_MICRO_KEYS,
+  'sodiumMg',
+  'potassiumMg',
+  ...REMAINING_RDA_MICRO_KEYS,
+] as const;
+
+function safePosNum(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
 /**
@@ -198,46 +207,76 @@ export function buildDailySummaryCsv(
     }
   }
 
-  const orderedDates = [...logsByDate.keys()].sort((a, b) => a.localeCompare(b));
+  const orderedDates = [...logsByDate.keys()].sort(cmpStr);
+  const lines = new Array<string>(orderedDates.length + 1);
+  lines[0] = DAILY_SUMMARY_HEADER_LINE;
+  const microTotals = new Float64Array(SUMMARY_MICRO_ORDER.length);
+  const extLen = EXTENDED_MICRO_KEYS.length;
 
-  const rows = orderedDates.map((date) => {
-    const dayLogs = logsByDate.get(date) ?? [];
+  for (let i = 0; i < orderedDates.length; i++) {
+    const date = orderedDates[i];
+    const dayLogs = logsByDate.get(date)!;
     const dayGoals = resolveGoalsForDate(goals, date);
-    const summary = aggregateDailySummary(dayLogs, dayGoals);
 
-    const netCarbsG = Math.max(
-      0,
-      round1(summary.carbs.consumed - summary.fiber.consumed)
-    );
-    const sodiumMg = summary.micros.sodiumMg?.consumed ?? 0;
-    const potassiumMg = summary.micros.potassiumMg?.consumed ?? 0;
-    const potassiumSodiumRatio =
-      sodiumMg > 0 ? round2(potassiumMg / sodiumMg) : '';
+    let totalCal = 0;
+    let totalPro = 0;
+    let totalCarb = 0;
+    let totalFat = 0;
+    let totalFib = 0;
+    microTotals.fill(0);
 
-    return [
-      date,
-      summary.logsCount,
-      summary.calories.consumed,
-      summary.calories.target,
-      summary.calories.delta,
-      summary.protein.consumed,
-      summary.protein.target,
-      summary.carbs.consumed,
-      summary.carbs.target,
-      summary.fat.consumed,
-      summary.fat.target,
-      summary.fiber.consumed,
-      summary.fiber.target,
-      netCarbsG,
-      ...EXTENDED_MICRO_KEYS.map((key) => summary.micros[key]?.consumed ?? 0),
-      sodiumMg,
-      potassiumMg,
-      potassiumSodiumRatio,
-      ...REMAINING_RDA_MICRO_KEYS.map((key) => summary.micros[key]?.consumed ?? 0),
-    ];
-  });
+    for (let j = 0; j < dayLogs.length; j++) {
+      const snap = dayLogs[j]?.nutritionSnapshot;
+      if (!snap) continue;
+      totalCal += safePosNum(snap.calories);
+      totalPro += safePosNum(snap.protein);
+      totalCarb += safePosNum(snap.carbs);
+      totalFat += safePosNum(snap.fat);
+      totalFib += safePosNum(snap.fiber);
+      const m = snap.micros;
+      if (m) {
+        for (let k = 0; k < SUMMARY_MICRO_ORDER.length; k++) {
+          const val = m[SUMMARY_MICRO_ORDER[k]];
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            microTotals[k] += val;
+          }
+        }
+      }
+    }
 
-  return serializeCsv(DAILY_SUMMARY_HEADERS, rows);
+    const calConsumed = Math.round(totalCal);
+    const calTarget = Math.round(safePosNum(dayGoals.dailyCalories ?? 2000));
+    const proConsumed = Math.round(totalPro * 10) / 10;
+    const proTarget = Math.round(safePosNum(dayGoals.proteinG ?? 150) * 10) / 10;
+    const carbConsumed = Math.round(totalCarb * 10) / 10;
+    const carbTarget = Math.round(safePosNum(dayGoals.carbsG ?? 200) * 10) / 10;
+    const fatConsumed = Math.round(totalFat * 10) / 10;
+    const fatTarget = Math.round(safePosNum(dayGoals.fatG ?? 65) * 10) / 10;
+    const fibConsumed = Math.round(totalFib * 10) / 10;
+    const fibTarget = Math.round(safePosNum(dayGoals.fiberG ?? 30) * 10) / 10;
+    const netCarbsG = Math.max(0, round1(carbConsumed - fibConsumed));
+
+    const sodiumMg = Math.round(microTotals[extLen] * 10) / 10;
+    const potassiumMg = Math.round(microTotals[extLen + 1] * 10) / 10;
+    const potassiumSodiumRatio = sodiumMg > 0 ? round2(potassiumMg / sodiumMg) : '';
+
+    let line =
+      `${escapeCsvCell(date)},${dayLogs.length},` +
+      `${calConsumed},${calTarget},${calConsumed - calTarget},` +
+      `${proConsumed},${proTarget},${carbConsumed},${carbTarget},` +
+      `${fatConsumed},${fatTarget},${fibConsumed},${fibTarget},${netCarbsG}`;
+
+    for (let k = 0; k < extLen; k++) {
+      line += `,${Math.round(microTotals[k] * 10) / 10}`;
+    }
+    line += `,${sodiumMg},${potassiumMg},${potassiumSodiumRatio}`;
+    for (let k = extLen + 2; k < SUMMARY_MICRO_ORDER.length; k++) {
+      line += `,${Math.round(microTotals[k] * 10) / 10}`;
+    }
+    lines[i + 1] = line;
+  }
+
+  return lines.join('\n');
 }
 
 /**
@@ -246,21 +285,22 @@ export function buildDailySummaryCsv(
 export function buildWeightLogsCsv(weights: WeightLogEntry[]): string {
   const ordered = [...(weights ?? [])].sort(
     (a, b) =>
-      a.date.localeCompare(b.date) ||
-      a.recordedAt.localeCompare(b.recordedAt) ||
+      cmpStr(a.date, b.date) ||
+      cmpStr(a.recordedAt, b.recordedAt) ||
       (a.createdAt ?? 0) - (b.createdAt ?? 0) ||
-      a.id.localeCompare(b.id)
+      cmpStr(a.id, b.id)
   );
 
-  const rows = ordered.map((entry) => [
-    entry.date,
-    entry.recordedAt,
-    entry.id,
-    round2(entry.weightKg),
-    round2(entry.weightKg * KG_TO_LB),
-    entry.source,
-    entry.note ?? '',
-  ]);
+  const lines = new Array<string>(ordered.length + 1);
+  lines[0] = WEIGHT_LOGS_HEADER_LINE;
 
-  return serializeCsv(WEIGHT_LOGS_HEADERS, rows);
+  for (let i = 0; i < ordered.length; i++) {
+    const entry = ordered[i];
+    lines[i + 1] =
+      `${escapeCsvCell(entry.date)},${escapeCsvCell(entry.recordedAt)},${escapeCsvCell(entry.id)},` +
+      `${round2(entry.weightKg)},${round2(entry.weightKg * KG_TO_LB)},` +
+      `${escapeCsvCell(entry.source)},${escapeCsvCell(entry.note ?? '')}`;
+  }
+
+  return lines.join('\n');
 }

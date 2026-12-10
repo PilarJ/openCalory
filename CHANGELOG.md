@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.2] - 2026-12-04
+
+### Added
+- **Property-Based Regression & Invariant Test Suites (`fast-check`, 24 new tests)**:
+  - Added [src/lib/foods/__tests__/invariants.property.test.ts](src/lib/foods/__tests__/invariants.property.test.ts) covering FTS5 query operator/punctuation injection safety, Rust-WASM vs. JS candidate ranker parity (including `NaN` BM25 tie-breaking), Damerau-Levenshtein metric laws, barcode normalization, deduplication uniqueness & `custom_food` preservation, and large-batch `legacyAliases` integrity.
+  - Added [src/lib/nutrition/__tests__/invariants.property.test.ts](src/lib/nutrition/__tests__/invariants.property.test.ts) covering `scaleNutrition` monotonicity, `scaleFoodByOption` `perServing` gram accuracy, Sakamoto `getWeekdayKey` calendar parity across leap years, adherence-neutral analytics conservation, EMA weight bounds, and adaptive TDEE / weekly check-in clamping.
+  - Added [src/lib/db/__tests__/invariants.property.test.ts](src/lib/db/__tests__/invariants.property.test.ts) covering RFC-4180 CSV roundtrip fidelity, spreadsheet formula-injection neutralization, and backup snapshot schema validation.
+
+### Performance
+- **SQLite FTS5 Search & Candidate Ranking (`3.9×` median / `12.4×` tail-latency speedup)**:
+  - Replaced full-table FTS5 joins with a 2-stage `WITH top_ids AS (...) JOIN foods` CTE (`src/lib/foods/fts-query.ts`), tuned read-only SQLite PRAGMAs, and added bounded LRU query caches (256-entry server / 128-entry OPFS worker), dropping real 20-query catalog benchmark median latency from `13.45 ms` to **`3.47 ms`** (max `89.17 ms` → **`7.19 ms`**) and 100 repeated server queries from `977.33 ms` to **`0.23 ms`**.
+  - Eliminated per-call matrix allocations in JS Damerau-Levenshtein using reusable 3-row rolling `Int32Array` scratch buffers with bounded-2 early exit (`7.5×` faster, `43 KB` heap Δ across 50k calls), added fast ASCII normalization, and cached WASM linear-memory views (`rankCandidatesJs` **`11.2×`** faster; `rankCandidatesWasm` **`2.1×`** faster).
+- **Nutrition, Analytics, Dedup & CSV Hot Paths (`7×–24×` speedups)**:
+  - Replaced $O(W \cdot F)$ re-scans in `computeAdaptiveTdee` with an $O(W + F)$ monotonic two-pointer sliding window and integer epoch days (**`24.4×`** faster: `14.93 ms` → `0.611 ms`), and replaced `Date` allocation in `getWeekdayKey` with pure-integer Sakamoto calendar math.
+  - Converted `computeRangeAnalytics` to single-pass macro accumulation (**`17.2×`** faster: `3.19 ms` → `0.185 ms`).
+  - Replaced set-based food-group checks with 16-bit bitmasks and $O(1)$ cluster merging in `dedup.ts` (**`11.3×`** faster catalog dedup; **`9.1×`** faster search dedup).
+  - Upgraded `parseFoodCsv` to slice-based RFC-4180 parsing (**`8.2×`** faster) and `csv-export.ts` to single-pass row serialization with `Float64Array` daily buckets (**`7.3×`** faster).
+
+### Changed
+- **Codebase-Wide Simplification (`-31.4%` net production LOC: `59,900` → `41,099` lines)**:
+  - Extracted shared diary row/snapshot helpers (`DiaryLogEntryRow`, `EmptyDiaryPlateIcon`, `cloneEntrySnapshot`) in `src/components/log/diary-entries-view.tsx` across Home `/` and `/log`.
+  - Consolidated USDA/OFF nutrient mapping tables, catalog compiler CSV streamers, `globals.css` rules (preserving all Tier-1/Tier-2 Liquid Glass invariants), React modal/drawer/settings components, and Rust `fts-ranker` / `catalog-dedup` generics and helpers with zero behavioral changes (69/69 Vitest suites / 698 tests + 8/8 Rust tests passing).
+
 ## [v0.3.1] - 2026-12-02
 
 ### Added

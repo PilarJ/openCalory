@@ -22,10 +22,6 @@ import {
   type TransitionDirection,
 } from "@/lib/motion";
 
-/**
- * Root motion provider enforcing `prefers-reduced-motion` across the entire app
- * and enabling cross-route shared-element `layoutId` morphing.
- */
 export function MotionRoot({ children }: { children: React.ReactNode }) {
   return (
     <MotionConfig reducedMotion="user" transition={SPRING_EXPRESSIVE}>
@@ -34,11 +30,6 @@ export function MotionRoot({ children }: { children: React.ReactNode }) {
   );
 }
 
-/**
- * Directional page entrance container for route transitions.
- * Slides in along the navigation vector (`x: ±40`) or rises smoothly (`y: 28`)
- * with subtle scale settle (`0.96 -> 1`) and opacity fade.
- */
 export function PageTransitionStage({
   routeKey,
   direction,
@@ -52,42 +43,16 @@ export function PageTransitionStage({
 }) {
   const prefersReduced = useReducedMotion();
   const isTest = isTestEnvironment();
-
-  const xOffset =
-    prefersReduced || isTest
-      ? 0
-      : direction === "forward"
-        ? 20
-        : direction === "backward"
-          ? -20
-          : 0;
-  const yOffset = prefersReduced || isTest ? 0 : direction ? 0 : 12;
-  const initialScale = prefersReduced || isTest ? 1 : 0.985;
+  const staticMode = prefersReduced || isTest;
+  const xOffset = staticMode ? 0 : direction === "forward" ? 20 : direction === "backward" ? -20 : 0;
 
   return (
     <motion.main
       key={routeKey}
       style={{ viewTransitionName: "route-stage" }}
-      initial={
-        isTest
-          ? false
-          : {
-              opacity: 0,
-              x: xOffset,
-              y: yOffset,
-              scale: initialScale,
-            }
-      }
-      animate={{
-        opacity: 1,
-        x: 0,
-        y: 0,
-        scale: 1,
-      }}
-      transition={{
-        duration: prefersReduced ? 0.12 : DURATION_PAGE,
-        ease: EASE_EXPRESSIVE,
-      }}
+      initial={isTest ? false : { opacity: 0, x: xOffset, y: staticMode || direction ? 0 : 12, scale: staticMode ? 1 : 0.985 }}
+      animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
+      transition={{ duration: prefersReduced ? 0.12 : DURATION_PAGE, ease: EASE_EXPRESSIVE }}
       className={className}
     >
       {children}
@@ -97,41 +62,19 @@ export function PageTransitionStage({
 
 const staggerParentVariants: Variants = {
   hidden: {},
-  visible: {
-    transition: {
-      staggerChildren: 0.04,
-      delayChildren: 0.02,
-    },
-  },
+  visible: { transition: { staggerChildren: 0.04, delayChildren: 0.02 } },
 };
 
 const staggerChildVariants: Variants = {
-  hidden: {
-    opacity: 0,
-    y: 26,
-    scale: 0.97,
-  },
-  visible: {
-    opacity: 1,
-    y: 0,
-    scale: 1,
-    transition: SPRING_EXPRESSIVE,
-  },
+  hidden: { opacity: 0, y: 26, scale: 0.97 },
+  visible: { opacity: 1, y: 0, scale: 1, transition: SPRING_EXPRESSIVE },
 };
 
-/**
- * Above-the-fold choreographed stagger parent (`staggerChildren: 0.08`, `delayChildren: 0.08`).
- */
-export function PageStagger({
-  children,
-  className = "",
-  ...rest
-}: HTMLMotionProps<"div">) {
-  const isTest = isTestEnvironment();
+export function PageStagger({ children, className = "", ...rest }: HTMLMotionProps<"div">) {
   return (
     <motion.div
       variants={staggerParentVariants}
-      initial={isTest ? false : "hidden"}
+      initial={isTestEnvironment() ? false : "hidden"}
       animate="visible"
       className={className}
       {...rest}
@@ -141,30 +84,14 @@ export function PageStagger({
   );
 }
 
-/**
- * Staggered child block inside `PageStagger`.
- */
-export function StaggerItem({
-  children,
-  className = "",
-  ...rest
-}: HTMLMotionProps<"div">) {
-  const isTest = isTestEnvironment();
+export function StaggerItem({ children, className = "", ...rest }: HTMLMotionProps<"div">) {
   return (
-    <motion.div
-      variants={isTest ? undefined : staggerChildVariants}
-      className={className}
-      {...rest}
-    >
+    <motion.div variants={isTestEnvironment() ? undefined : staggerChildVariants} className={className} {...rest}>
       {children}
     </motion.div>
   );
 }
 
-/**
- * Below-the-fold scroll-triggered reveal using `whileInView`.
- * Falls back to immediate visibility in jsdom tests where IntersectionObserver is inactive.
- */
 export function ScrollReveal({
   children,
   className = "",
@@ -173,34 +100,15 @@ export function ScrollReveal({
   ...rest
 }: HTMLMotionProps<"div"> & { delay?: number; y?: number }) {
   const prefersReduced = useReducedMotion();
-  const isTest = isTestEnvironment();
-
-  if (isTest) {
-    return (
-      <div className={className} {...(rest as React.HTMLAttributes<HTMLDivElement>)}>
-        {children as React.ReactNode}
-      </div>
-    );
+  if (isTestEnvironment()) {
+    return <div className={className} {...(rest as React.HTMLAttributes<HTMLDivElement>)}>{children as React.ReactNode}</div>;
   }
-
   return (
     <motion.div
-      initial={{
-        opacity: 0,
-        y: prefersReduced ? 0 : y,
-        scale: prefersReduced ? 1 : 0.96,
-      }}
-      whileInView={{
-        opacity: 1,
-        y: 0,
-        scale: 1,
-      }}
+      initial={{ opacity: 0, y: prefersReduced ? 0 : y, scale: prefersReduced ? 1 : 0.96 }}
+      whileInView={{ opacity: 1, y: 0, scale: 1 }}
       viewport={{ once: true, amount: 0.12 }}
-      transition={{
-        duration: prefersReduced ? 0.16 : 0.46,
-        delay,
-        ease: EASE_EXPRESSIVE,
-      }}
+      transition={{ duration: prefersReduced ? 0.16 : 0.46, delay, ease: EASE_EXPRESSIVE }}
       className={className}
       {...rest}
     >
@@ -209,11 +117,6 @@ export function ScrollReveal({
   );
 }
 
-/**
- * Spring-animated numeric counter that visibly rolls from 0 on mount and
- * springs smoothly to new targets whenever telemetry updates.
- * Snaps immediately under `prefers-reduced-motion` and inside jsdom tests.
- */
 export function AnimatedNumber({
   value,
   format = (n: number) => Math.round(n).toLocaleString("en-US"),
@@ -224,46 +127,24 @@ export function AnimatedNumber({
   className?: string;
 }) {
   const safeTarget = Number.isFinite(value) ? value : 0;
-  const prefersReduced = useReducedMotion();
-  const isTest = isTestEnvironment();
-  const skipAnimation = Boolean(prefersReduced) || isTest;
-
-  const spring = useSpring(skipAnimation ? safeTarget : 0, {
-    stiffness: 180,
-    damping: 26,
-    mass: 0.9,
-  });
-
+  const skipAnimation = Boolean(useReducedMotion()) || isTestEnvironment();
+  const spring = useSpring(skipAnimation ? safeTarget : 0, { stiffness: 180, damping: 26, mass: 0.9 });
   const [display, setDisplay] = useState<string>(() => format(safeTarget));
   const formatRef = useRef(format);
 
+  useEffect(() => { formatRef.current = format; }, [format]);
   useEffect(() => {
-    formatRef.current = format;
-  }, [format]);
-
-  useEffect(() => {
-    if (skipAnimation) {
-      spring.jump(safeTarget);
-      return;
-    }
-    spring.set(safeTarget);
+    if (skipAnimation) spring.jump(safeTarget);
+    else spring.set(safeTarget);
   }, [safeTarget, skipAnimation, spring]);
-
   useEffect(() => {
     if (skipAnimation) return;
-    const unsubscribe = spring.on("change", (latest) => {
-      setDisplay(formatRef.current(latest));
-    });
-    return unsubscribe;
+    return spring.on("change", (latest) => setDisplay(formatRef.current(latest)));
   }, [skipAnimation, spring]);
 
   return <span className={className}>{skipAnimation ? format(safeTarget) : display}</span>;
 }
 
-/**
- * Reusable `AnimatePresence`-powered modal/drawer backdrop + spring panel.
- * On mobile slides up from the bottom; on desktop scales in with crisp spring settle.
- */
 export function MotionModalOverlay({
   open,
   onClose,
@@ -287,6 +168,7 @@ export function MotionModalOverlay({
 }) {
   const prefersReduced = useReducedMotion();
   const isTest = isTestEnvironment();
+  const staticMode = prefersReduced || isTest;
 
   const containerAlign =
     align === "top"
@@ -295,19 +177,17 @@ export function MotionModalOverlay({
         ? "items-end sm:items-center justify-center p-4 sm:p-6"
         : "flex-col justify-end sm:items-center sm:justify-center sm:p-6";
 
-  const initialPanel =
-    prefersReduced || isTest
-      ? { opacity: 0 }
-      : align === "top"
-        ? { opacity: 0, y: -24, scale: 0.95 }
-        : { opacity: 0, y: 48, scale: 0.94 };
+  const initialPanel = staticMode
+    ? { opacity: 0 }
+    : align === "top"
+      ? { opacity: 0, y: -24, scale: 0.95 }
+      : { opacity: 0, y: 48, scale: 0.94 };
 
-  const exitPanel =
-    prefersReduced || isTest
-      ? { opacity: 0 }
-      : align === "top"
-        ? { opacity: 0, y: -16, scale: 0.96 }
-        : { opacity: 0, y: 36, scale: 0.95 };
+  const exitPanel = staticMode
+    ? { opacity: 0 }
+    : align === "top"
+      ? { opacity: 0, y: -16, scale: 0.96 }
+      : { opacity: 0, y: 36, scale: 0.95 };
 
   return (
     <AnimatePresence>
@@ -329,11 +209,7 @@ export function MotionModalOverlay({
             initial={isTest ? false : initialPanel}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={isTest ? undefined : exitPanel}
-            transition={
-              prefersReduced
-                ? { duration: 0.15 }
-                : SPRING_SHEET
-            }
+            transition={prefersReduced ? { duration: 0.15 } : SPRING_SHEET}
             className={panelClassName}
             onClick={(e) => e.stopPropagation()}
           >
@@ -345,10 +221,6 @@ export function MotionModalOverlay({
   );
 }
 
-/**
- * Wraps validation error messages or form sections to deliver an unmistakable
- * horizontal spring shake (`x: [-8, 8, -6, 6, -3, 3, 0]`) whenever `shakeKey` activates.
- */
 export function ShakeOnError({
   shakeKey,
   className = "",
@@ -360,20 +232,11 @@ export function ShakeOnError({
 }) {
   const prefersReduced = useReducedMotion();
   const isTest = isTestEnvironment();
-
   return (
     <motion.div
       key={shakeKey ? String(shakeKey) : "idle"}
       initial={isTest || !shakeKey ? false : { opacity: 0, y: -6 }}
-      animate={
-        shakeKey && !prefersReduced && !isTest
-          ? {
-              opacity: 1,
-              y: 0,
-              x: [-8, 8, -6, 6, -3, 3, 0],
-            }
-          : { opacity: 1, y: 0, x: 0 }
-      }
+      animate={shakeKey && !prefersReduced && !isTest ? { opacity: 1, y: 0, x: [-8, 8, -6, 6, -3, 3, 0] } : { opacity: 1, y: 0, x: 0 }}
       transition={{ duration: DURATION_UI, ease: EASE_EXPRESSIVE }}
       className={className}
     >
@@ -382,9 +245,6 @@ export function ShakeOnError({
   );
 }
 
-/**
- * Interactive tactile button props preset for `motion.button` / `motion.a`.
- */
 export const TACTILE_BUTTON_MOTION = {
   whileHover: { scale: 1.035, y: -1.5 },
   whileTap: { scale: 0.94 },

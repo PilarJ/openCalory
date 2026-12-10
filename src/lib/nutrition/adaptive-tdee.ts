@@ -4,26 +4,10 @@ import {
   computeWeeklyScheduleAverage,
   resolveGoalsForDate,
 } from '@/lib/nutrition/goals';
-import type {
-  DailyMacroTargets,
-  FoodLogEntry,
-  UserGoals,
-  WeekdayKey,
-  WeightLogEntry,
-} from '@/types/nutrition';
+import type { DailyMacroTargets, FoodLogEntry, UserGoals, WeekdayKey, WeightLogEntry } from '@/types/nutrition';
 
-export interface DailyWeightPoint {
-  date: string;
-  scaleKg: number;
-  trendKg: number;
-  entryId: string;
-}
-
-export interface TdeeSeriesPoint {
-  date: string;
-  observedTdee: number;
-  avgCalories: number;
-}
+export interface DailyWeightPoint { date: string; scaleKg: number; trendKg: number; entryId: string; }
+export interface TdeeSeriesPoint { date: string; observedTdee: number; avgCalories: number; }
 
 export interface AdaptiveTdeeResult {
   status: 'calibrating' | 'ready';
@@ -66,87 +50,52 @@ const TDEE_MAX = 6000;
 const MAX_WEEKLY_SHIFT = 200;
 const MIN_TARGET_CALORIES = 500;
 const CHECK_IN_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const MS_PER_DAY = 86_400_000;
 
-function isFiniteNum(v: unknown): v is number {
-  return typeof v === 'number' && Number.isFinite(v);
+const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+const roundTo10 = (v: number) => Math.round(v / 10) * 10;
+
+function parseIsoDay(date: string): number | null {
+  if (typeof date !== 'string' || date.length !== 10 || date.charCodeAt(4) !== 45 || date.charCodeAt(7) !== 45) return null;
+  const y = Number(date.slice(0, 4));
+  const m = Number(date.slice(5, 7));
+  const d = Number(date.slice(8, 10));
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d) || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return Math.floor(Date.UTC(y, m - 1, d) / MS_PER_DAY);
 }
 
-function clamp(v: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, v));
-}
-
-function roundTo10(v: number): number {
-  return Math.round(v / 10) * 10;
-}
-
-function parseIso(date: string): number | null {
-  const m = typeof date === 'string' ? date.match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
-  if (!m) return null;
-  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-}
-
-function dayDiff(from: string, to: string): number {
-  const a = parseIso(from);
-  const b = parseIso(to);
-  if (a === null || b === null) return 0;
-  return Math.round((b - a) / 86_400_000);
-}
-
-function addDays(date: string, n: number): string {
-  const t = parseIso(date);
-  if (t === null) return date;
-  return new Date(t + n * 86_400_000).toISOString().slice(0, 10);
-}
-
-/** Local calendar date (YYYY-MM-DD) for a timestamp, avoiding UTC drift. */
 function localIso(now: number): string {
   const d = new Date(now);
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${mm}-${dd}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/**
- * Picks the latest-created weigh-in per calendar date; returns ascending by date.
- * trendKg is seeded with scaleKg (see computeEmaTrendSeries).
- */
 export function resolveDailyWeights(entries: WeightLogEntry[]): DailyWeightPoint[] {
   const byDate = new Map<string, WeightLogEntry>();
   for (const e of entries ?? []) {
-    if (!e || !isFiniteNum(e.weightKg) || e.weightKg <= 0) continue;
-    if (parseIso(e.date) === null) continue;
+    if (!e || !isFiniteNum(e.weightKg) || e.weightKg <= 0 || parseIsoDay(e.date) === null) continue;
     const prev = byDate.get(e.date);
-    if (!prev || (e.createdAt ?? 0) >= (prev.createdAt ?? 0)) {
-      byDate.set(e.date, e);
-    }
+    if (!prev || (e.createdAt ?? 0) >= (prev.createdAt ?? 0)) byDate.set(e.date, e);
   }
   return [...byDate.values()]
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
-    .map((e) => ({
-      date: e.date,
-      scaleKg: e.weightKg,
-      trendKg: e.weightKg,
-      entryId: e.id,
-    }));
+    .map((e) => ({ date: e.date, scaleKg: e.weightKg, trendKg: e.weightKg, entryId: e.id }));
 }
 
-/**
- * Time-adjusted EMA: alphaEff = 1 - (1 - 0.1)^deltaDays, so gaps weigh more.
- */
 export function computeEmaTrendSeries(points: DailyWeightPoint[]): DailyWeightPoint[] {
   const out: DailyWeightPoint[] = [];
   let trend: number | null = null;
-  let prevDate: string | null = null;
+  let prevDay: number | null = null;
   for (const p of points ?? []) {
     if (!isFiniteNum(p.scaleKg)) continue;
-    if (trend === null || prevDate === null) {
+    const curDay = parseIsoDay(p.date);
+    if (trend === null || prevDay === null) {
       trend = p.scaleKg;
     } else {
-      const delta = Math.max(1, dayDiff(prevDate, p.date));
-      const alphaEff = 1 - Math.pow(1 - EMA_ALPHA_PER_DAY, delta);
-      trend = trend + alphaEff * (p.scaleKg - trend);
+      const delta = curDay !== null ? Math.max(1, curDay - prevDay) : 1;
+      trend += (1 - Math.pow(1 - EMA_ALPHA_PER_DAY, delta)) * (p.scaleKg - trend);
     }
-    prevDate = p.date;
+    prevDay = curDay ?? prevDay;
     out.push({ ...p, trendKg: trend });
   }
   return out;
@@ -162,95 +111,125 @@ interface WindowCalc {
   ready: boolean;
 }
 
-function computeWindow(
-  endDate: string,
-  series: DailyWeightPoint[],
-  dayKcal: Map<string, number>,
-  goals: UserGoals,
+function finalizeWindow(
+  foodDays: number,
+  kcalSum: number,
+  weighInDays: number,
+  first: DailyWeightPoint | undefined,
+  firstDay: number,
+  last: DailyWeightPoint | undefined,
+  lastDay: number,
 ): WindowCalc {
-  const startDate = addDays(endDate, -(WINDOW_DAYS - 1));
-
-  let foodDays = 0;
-  let kcalSum = 0;
-  for (const [date, kcal] of dayKcal) {
-    if (date < startDate || date > endDate) continue;
-    const target = resolveGoalsForDate(goals, date).dailyCalories;
-    const threshold = isFiniteNum(target) ? PARTIAL_DAY_RATIO * target : 0;
-    if (kcal > 0 && kcal >= threshold) {
-      foodDays += 1;
-      kcalSum += kcal;
-    }
-  }
-
-  const win = series.filter((p) => p.date >= startDate && p.date <= endDate);
-  const first = win[0];
-  const last = win[win.length - 1];
-  const spanDays = first && last ? dayDiff(first.date, last.date) : 0;
+  const spanDays = first && last ? lastDay - firstDay : 0;
   const avgCalories = foodDays > 0 ? kcalSum / foodDays : null;
-
   let observedTdee: number | null = null;
   let weeklyRateKg: number | null = null;
+
   if (first && last && spanDays > 0) {
     const deltaTrend = last.trendKg - first.trendKg;
-    weeklyRateKg = (deltaTrend / spanDays) * 7;
+    const rate = (deltaTrend / spanDays) * 7;
+    if (Number.isFinite(rate)) weeklyRateKg = rate;
     if (avgCalories !== null) {
       const raw = avgCalories - (deltaTrend / spanDays) * KCAL_PER_KG;
       if (Number.isFinite(raw)) observedTdee = clamp(raw, TDEE_MIN, TDEE_MAX);
     }
   }
-  if (weeklyRateKg !== null && !Number.isFinite(weeklyRateKg)) weeklyRateKg = null;
-
-  const ready =
-    foodDays >= MIN_FOOD_DAYS &&
-    win.length >= MIN_WEIGH_INS &&
-    spanDays >= MIN_SPAN_DAYS &&
-    observedTdee !== null;
 
   return {
     loggedFoodDays: foodDays,
-    weighInDays: win.length,
+    weighInDays,
     spanDays,
     avgCalories,
     observedTdee,
     weeklyRateKg,
-    ready,
+    ready: foodDays >= MIN_FOOD_DAYS && weighInDays >= MIN_WEIGH_INS && spanDays >= MIN_SPAN_DAYS && observedTdee !== null,
   };
+}
+
+function lowerBound(arr: number[], target: number, strict = false): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (strict ? arr[mid] <= target : arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function computeAdaptiveTdee(input: {
   weights: WeightLogEntry[];
   foodLogs: FoodLogEntry[];
   goals: UserGoals;
-  /** Local ISO date (YYYY-MM-DD) the trailing window ends on. */
   today: string;
 }): AdaptiveTdeeResult {
   const { weights, foodLogs, goals, today } = input;
   const series = computeEmaTrendSeries(resolveDailyWeights(weights ?? []));
+  const seriesDays = series.map((p) => parseIsoDay(p.date) ?? 0);
 
   const dayKcal = new Map<string, number>();
+  const dayNumMap = new Map<string, number>();
   for (const f of foodLogs ?? []) {
     const kcal = f?.nutritionSnapshot?.calories;
-    if (!f || !isFiniteNum(kcal) || parseIso(f.date) === null) continue;
+    if (!f || !isFiniteNum(kcal)) continue;
+    let dNum = dayNumMap.get(f.date);
+    if (dNum === undefined) {
+      const parsed = parseIsoDay(f.date);
+      if (parsed === null) continue;
+      dNum = parsed;
+      dayNumMap.set(f.date, dNum);
+    }
     dayKcal.set(f.date, (dayKcal.get(f.date) ?? 0) + kcal);
   }
 
-  const profile = goals?.profile;
-  const mifflinEstimate = profile
-    ? calculateMifflinStJeorTargets({ ...profile, goalDeltaKcal: 0 }).dailyCalories
-    : null;
+  const qualifyingFood: Array<{ day: number; kcal: number }> = [];
+  for (const [date, kcal] of dayKcal) {
+    const target = resolveGoalsForDate(goals, date).dailyCalories;
+    if (kcal > 0 && kcal >= (isFiniteNum(target) ? PARTIAL_DAY_RATIO * target : 0)) {
+      qualifyingFood.push({ day: dayNumMap.get(date)!, kcal });
+    }
+  }
+  qualifyingFood.sort((a, b) => a.day - b.day);
+  const foodDayNums = qualifyingFood.map((f) => f.day);
 
-  const endDate = parseIso(today) !== null ? today : (series[series.length - 1]?.date ?? today);
-  const calc = computeWindow(endDate, series, dayKcal, goals);
+  const endDay = parseIsoDay(today) ?? (seriesDays[seriesDays.length - 1] ?? 0);
+  const startDay0 = endDay - (WINDOW_DAYS - 1);
+  let foodDays0 = 0;
+  let kcalSum0 = 0;
+  for (let i = lowerBound(foodDayNums, startDay0); i < qualifyingFood.length && qualifyingFood[i].day <= endDay; i++) {
+    foodDays0++;
+    kcalSum0 += qualifyingFood[i].kcal;
+  }
+  const wStart = lowerBound(seriesDays, startDay0);
+  const wEnd = lowerBound(seriesDays, endDay, true);
+  const wCount = wEnd - wStart;
+  const calc = finalizeWindow(
+    foodDays0,
+    kcalSum0,
+    wCount,
+    wCount > 0 ? series[wStart] : undefined,
+    wCount > 0 ? seriesDays[wStart] : 0,
+    wCount > 0 ? series[wEnd - 1] : undefined,
+    wCount > 0 ? seriesDays[wEnd - 1] : 0,
+  );
 
+  // Monotonic O(W + F) two-pointer sliding window across ascending weight series
   const tdeeSeries: TdeeSeriesPoint[] = [];
-  for (const p of series) {
-    const c = computeWindow(p.date, series, dayKcal, goals);
+  let fLeft = 0;
+  let fRight = 0;
+  let wLeft = 0;
+  let kcalSum = 0;
+
+  for (let i = 0; i < series.length; i++) {
+    const curDay = seriesDays[i];
+    const startDay = curDay - (WINDOW_DAYS - 1);
+    while (fRight < qualifyingFood.length && qualifyingFood[fRight].day <= curDay) kcalSum += qualifyingFood[fRight++].kcal;
+    while (fLeft < fRight && qualifyingFood[fLeft].day < startDay) kcalSum -= qualifyingFood[fLeft++].kcal;
+    while (wLeft < i && seriesDays[wLeft] < startDay) wLeft++;
+
+    const c = finalizeWindow(fRight - fLeft, kcalSum, i - wLeft + 1, series[wLeft], seriesDays[wLeft], series[i], curDay);
     if (c.ready && c.observedTdee !== null && c.avgCalories !== null) {
-      tdeeSeries.push({
-        date: p.date,
-        observedTdee: c.observedTdee,
-        avgCalories: c.avgCalories,
-      });
+      tdeeSeries.push({ date: series[i].date, observedTdee: c.observedTdee, avgCalories: c.avgCalories });
     }
   }
 
@@ -267,48 +246,27 @@ export function computeAdaptiveTdee(input: {
     latestTrendKg: latest ? latest.trendKg : null,
     weeklyRateKg: calc.ready ? calc.weeklyRateKg : null,
     observedTdee: calc.ready ? calc.observedTdee : null,
-    mifflinEstimate,
+    mifflinEstimate: goals?.profile ? calculateMifflinStJeorTargets({ ...goals.profile, goalDeltaKcal: 0 }).dailyCalories : null,
     weightSeries: series,
     tdeeSeries,
   };
 }
 
-function resolveGoalDelta(goals: UserGoals): number {
-  const v = goals.goalDeltaKcal ?? goals.profile?.goalDeltaKcal ?? 0;
-  return isFiniteNum(v) ? v : 0;
-}
-
-/** Shifts a day's calories by delta, scaling fat, holding protein, carbs absorb the rest. */
-function rebaseTargets(
-  row: DailyMacroTargets,
-  delta: number,
-  proteinG: number = row.proteinG,
-): DailyMacroTargets {
+function rebaseTargets(row: DailyMacroTargets, delta: number, proteinG = row.proteinG): DailyMacroTargets {
   const calories = Math.round(Math.max(MIN_TARGET_CALORIES, row.calories + delta));
   const ratio = row.calories > 0 ? calories / row.calories : 1;
   const fatG = Math.max(0, Math.round(row.fatG * ratio));
-  const carbsG = Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4));
   return {
     calories,
     proteinG,
-    carbsG,
+    carbsG: Math.max(0, Math.round((calories - proteinG * 4 - fatG * 9) / 4)),
     fatG,
     fiberG: Math.max(0, Math.round((calories / 1000) * 14)),
   };
 }
 
-export function buildWeeklyCheckInProposal(
-  goals: UserGoals,
-  result: AdaptiveTdeeResult,
-  now: number,
-): WeeklyCheckInProposal | null {
-  if (
-    result.status !== 'ready' ||
-    !isFiniteNum(result.observedTdee) ||
-    !isFiniteNum(result.weeklyRateKg)
-  ) {
-    return null;
-  }
+export function buildWeeklyCheckInProposal(goals: UserGoals, result: AdaptiveTdeeResult, now: number): WeeklyCheckInProposal | null {
+  if (result.status !== 'ready' || !isFiniteNum(result.observedTdee) || !isFiniteNum(result.weeklyRateKg)) return null;
 
   const cycling = !!goals.weeklyCyclingEnabled && !!goals.weeklySchedule;
   const avg = cycling ? computeWeeklyScheduleAverage(goals.weeklySchedule!) : null;
@@ -316,11 +274,9 @@ export function buildWeeklyCheckInProposal(
   if (!isFiniteNum(baseline)) return null;
 
   const lastTouch = Math.max(goals.lastCheckInAt ?? 0, goals.lastCheckInDismissedAt ?? 0);
-  const eligible = now - lastTouch >= CHECK_IN_INTERVAL_MS;
-
-  const goalDelta = resolveGoalDelta(goals);
-  const target = roundTo10(result.observedTdee + goalDelta);
-  const proposedCalories = clamp(target, baseline - MAX_WEEKLY_SHIFT, baseline + MAX_WEEKLY_SHIFT);
+  const rawDelta = goals.goalDeltaKcal ?? goals.profile?.goalDeltaKcal ?? 0;
+  const goalDelta = isFiniteNum(rawDelta) ? rawDelta : 0;
+  const proposedCalories = clamp(roundTo10(result.observedTdee + goalDelta), baseline - MAX_WEEKLY_SHIFT, baseline + MAX_WEEKLY_SHIFT);
   const deltaCalories = proposedCalories - baseline;
 
   const current: DailyMacroTargets = avg ?? {
@@ -330,24 +286,16 @@ export function buildWeeklyCheckInProposal(
     fatG: goals.fatG,
     fiberG: goals.fiberG,
   };
-
-  let proteinG: number;
-  if (goals.targetMode !== 'custom' && goals.profile) {
-    proteinG = Math.round(goals.profile.weightKg * goals.profile.proteinPerKg);
-  } else {
-    const ratio = current.calories > 0 ? proposedCalories / current.calories : 1;
-    proteinG = Math.round(current.proteinG * ratio);
-  }
+  const ratio = current.calories > 0 ? proposedCalories / current.calories : 1;
+  const proteinG = goals.targetMode !== 'custom' && goals.profile
+    ? Math.round(goals.profile.weightKg * goals.profile.proteinPerKg)
+    : Math.round(current.proteinG * ratio);
   const fatFloor = Math.round((proposedCalories * 0.2) / 9);
-  const fatScaled = Math.round(
-    current.calories > 0 ? current.fatG * (proposedCalories / current.calories) : fatFloor,
-  );
-  const fatG = Math.max(fatFloor, fatScaled);
-  const carbsG = Math.max(0, Math.round((proposedCalories - proteinG * 4 - fatG * 9) / 4));
+  const fatG = Math.max(fatFloor, Math.round(current.calories > 0 ? current.fatG * ratio : fatFloor));
   const proposedMacros: DailyMacroTargets = {
     calories: proposedCalories,
     proteinG,
-    carbsG,
+    carbsG: Math.max(0, Math.round((proposedCalories - proteinG * 4 - fatG * 9) / 4)),
     fatG,
     fiberG: Math.round((proposedCalories / 1000) * 14),
   };
@@ -362,7 +310,7 @@ export function buildWeeklyCheckInProposal(
   }
 
   return {
-    eligible,
+    eligible: now - lastTouch >= CHECK_IN_INTERVAL_MS,
     observedTdee: result.observedTdee,
     weeklyRateKg: result.weeklyRateKg,
     currentBaselineCalories: baseline,
@@ -374,31 +322,20 @@ export function buildWeeklyCheckInProposal(
   };
 }
 
-export function applyWeeklyCheckInToGoals(
-  goals: UserGoals,
-  proposal: WeeklyCheckInProposal,
-  now: number,
-): UserGoals {
-  const delta = proposal.deltaCalories;
-
+export function applyWeeklyCheckInToGoals(goals: UserGoals, proposal: WeeklyCheckInProposal, now: number): UserGoals {
   let weeklySchedule = goals.weeklySchedule;
   if (goals.weeklySchedule) {
     const next = { ...goals.weeklySchedule };
     for (const key of WEEKDAY_KEYS) {
       const row = goals.weeklySchedule[key];
-      if (row) next[key] = proposal.proposedSchedule?.[key] ?? rebaseTargets(row, delta);
+      if (row) next[key] = proposal.proposedSchedule?.[key] ?? rebaseTargets(row, proposal.deltaCalories);
     }
     weeklySchedule = next;
   }
 
-  let top: DailyMacroTargets;
-  if (proposal.preservesCycling && proposal.proposedSchedule) {
-    top = computeWeeklyScheduleAverage(proposal.proposedSchedule);
-  } else if (proposal.preservesCycling && weeklySchedule) {
-    top = computeWeeklyScheduleAverage(weeklySchedule);
-  } else {
-    top = proposal.proposedMacros;
-  }
+  const top = proposal.preservesCycling && (proposal.proposedSchedule ?? weeklySchedule)
+    ? computeWeeklyScheduleAverage((proposal.proposedSchedule ?? weeklySchedule)!)
+    : proposal.proposedMacros;
 
   return {
     ...goals,

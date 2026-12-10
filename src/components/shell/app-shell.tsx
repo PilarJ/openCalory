@@ -11,10 +11,7 @@ import { QuickActionDock, QuickActionType } from "./quick-action-dock";
 import { UndoToast } from "./undo-toast";
 import { CommandPalette } from "./command-palette";
 import { SyncUnlockCard } from "@/components/auth/sync-unlock-modal";
-import {
-  MotionModalOverlay,
-  PageTransitionStage,
-} from "@/components/motion/motion-primitives";
+import { MotionModalOverlay, PageTransitionStage } from "@/components/motion/motion-primitives";
 import { useRouteDirection } from "@/components/motion/route-direction-context";
 import { QuickAddDrawer } from "@/components/logging/quick-add-drawer";
 import { FoodSearchDrawer } from "@/components/logging/food-search-drawer";
@@ -27,41 +24,11 @@ import { initClientCatalogIfCached } from "@/lib/foods/client-catalog";
 import { isTestEnvironment, triggerHaptic } from "@/lib/motion";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 
-const EditLogEntryDrawer = dynamic(
-  () =>
-    import("@/components/logging/edit-log-entry-drawer").then(
-      (mod) => mod.EditLogEntryDrawer
-    ),
-  { ssr: false }
-);
-const BarcodeScannerDrawer = dynamic(
-  () =>
-    import("@/components/scanner/barcode-scanner-drawer").then(
-      (mod) => mod.BarcodeScannerDrawer
-    ),
-  { ssr: false }
-);
-const AiMealScannerSheet = dynamic(
-  () =>
-    import("@/components/scanner/ai-meal-scanner-sheet").then(
-      (mod) => mod.AiMealScannerSheet
-    ),
-  { ssr: false }
-);
-const AiMealIdeasDrawer = dynamic(
-  () =>
-    import("@/components/scanner/ai-meal-ideas-drawer").then(
-      (mod) => mod.AiMealIdeasDrawer
-    ),
-  { ssr: false }
-);
-const WeighInDrawer = dynamic(
-  () =>
-    import("@/components/weight/weigh-in-drawer").then(
-      (mod) => mod.WeighInDrawer
-    ),
-  { ssr: false }
-);
+const EditLogEntryDrawer = dynamic(() => import("@/components/logging/edit-log-entry-drawer").then((m) => m.EditLogEntryDrawer), { ssr: false });
+const BarcodeScannerDrawer = dynamic(() => import("@/components/scanner/barcode-scanner-drawer").then((m) => m.BarcodeScannerDrawer), { ssr: false });
+const AiMealScannerSheet = dynamic(() => import("@/components/scanner/ai-meal-scanner-sheet").then((m) => m.AiMealScannerSheet), { ssr: false });
+const AiMealIdeasDrawer = dynamic(() => import("@/components/scanner/ai-meal-ideas-drawer").then((m) => m.AiMealIdeasDrawer), { ssr: false });
+const WeighInDrawer = dynamic(() => import("@/components/weight/weigh-in-drawer").then((m) => m.WeighInDrawer), { ssr: false });
 
 export { QuickActionDock };
 export type { QuickActionType };
@@ -78,20 +45,14 @@ function SyncAuthModal() {
 
   useEffect(() => {
     if (isDismissed) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        setIsDismissed(true);
-      }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); setIsDismissed(true); }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [isDismissed]);
 
-  const handleContinueLocal = () => {
-    triggerHaptic(8);
-    setIsDismissed(true);
-  };
+  const handleContinueLocal = () => { triggerHaptic(8); setIsDismissed(true); };
 
   return (
     <MotionModalOverlay
@@ -103,22 +64,16 @@ function SyncAuthModal() {
       panelRef={modalRef}
       panelClassName="w-full max-w-md surface-elevated-sheet rounded-3xl p-5 sm:p-6 space-y-4"
     >
-      {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 rounded-full liquid-pill-glass flex items-center justify-center text-foreground shrink-0">
             <Lock className="w-4.5 h-4.5" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-bold tracking-tight text-foreground">
-              Sign in to Cloud Sync
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Optional cross-device sync &amp; AI meal scanning
-            </p>
+            <h2 className="text-base font-bold tracking-tight text-foreground">Sign in to Cloud Sync</h2>
+            <p className="text-xs text-muted-foreground">Optional cross-device sync &amp; AI meal scanning</p>
           </div>
         </div>
-
         <button
           type="button"
           onClick={handleContinueLocal}
@@ -129,17 +84,11 @@ function SyncAuthModal() {
         </button>
       </div>
 
-      {/* Passphrase Unlock Form */}
       <SyncUnlockCard
         compact
-        onUnlocked={() => {
-          if (isCloudSyncEnabled()) {
-            void syncWithCentralDb(db).catch(() => {});
-          }
-        }}
+        onUnlocked={() => { if (isCloudSyncEnabled()) void syncWithCentralDb(db).catch(() => {}); }}
       />
 
-      {/* Local-first zero-guilt exit */}
       <div className="pt-1 flex flex-col gap-2">
         <button
           type="button"
@@ -162,8 +111,7 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
   const [initialSyncDone, setInitialSyncDone] = useState(false);
   const pathname = usePathname() ?? "/";
   const { direction: routeDirection } = useRouteDirection();
-  const hasQuickSearchBar =
-    pathname === "/" || pathname === "/log" || pathname.startsWith("/log/");
+  const hasQuickSearchBar = pathname === "/" || pathname === "/log" || pathname.startsWith("/log/");
   const activeSheet = useLoggerStore((s) => s.activeSheet);
   const openSheet = useLoggerStore((s) => s.openSheet);
   const closeSheet = useLoggerStore((s) => s.closeSheet);
@@ -175,113 +123,72 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
   const syncAuthLocked = useLoggerStore((s) => s.syncAuthLocked);
   const { isLocalOnly } = useLocalOnlyConfig();
 
-  // Restore & debounced persist per-route scroll position (never writes synchronously inside scroll handler)
+  // Restore & debounced persist per-route scroll position
   useEffect(() => {
     if (typeof window === "undefined") return;
     const key = `macro_scroll_${pathname}`;
     try {
-      const saved = window.sessionStorage?.getItem(key);
-      if (saved) {
-        const y = parseInt(saved, 10);
-        if (Number.isFinite(y) && y > 0) {
-          requestAnimationFrame(() => {
-            window.scrollTo({ top: y, behavior: "instant" as ScrollBehavior });
-          });
-        }
+      const y = parseInt(window.sessionStorage?.getItem(key) ?? "", 10);
+      if (Number.isFinite(y) && y > 0) {
+        requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "instant" as ScrollBehavior }));
       }
-    } catch {
-      // sessionStorage unavailable
-    }
+    } catch { /* sessionStorage unavailable */ }
 
-    let scrollTimer: number | null = null;
-    const persistScrollNow = () => {
-      if (scrollTimer !== null) {
-        window.clearTimeout(scrollTimer);
-        scrollTimer = null;
-      }
-      try {
-        window.sessionStorage?.setItem(key, String(Math.round(window.scrollY)));
-      } catch {
-        // Ignore storage errors
-      }
+    let timer: number | null = null;
+    const persistScroll = () => {
+      if (timer !== null) { window.clearTimeout(timer); timer = null; }
+      try { window.sessionStorage?.setItem(key, String(Math.round(window.scrollY))); } catch { /* ignore */ }
+    };
+    const onScroll = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(persistScroll, 250);
     };
 
-    const handleScroll = () => {
-      if (scrollTimer !== null) {
-        window.clearTimeout(scrollTimer);
-      }
-      scrollTimer = window.setTimeout(persistScrollNow, 250);
-    };
-
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    window.addEventListener("pagehide", persistScrollNow);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", persistScroll);
     return () => {
-      persistScrollNow();
-      window.removeEventListener("scroll", handleScroll);
-      window.removeEventListener("pagehide", persistScrollNow);
+      persistScroll();
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", persistScroll);
     };
   }, [pathname]);
 
-  // Warm-only OPFS catalog worker preload during idle (zero network on cold first visits)
+  // Warm-only OPFS catalog worker preload during idle
   useEffect(() => {
     if (typeof window === "undefined" || isTestEnvironment()) return;
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
-    const triggerWarm = () => {
-      void initClientCatalogIfCached();
-    };
+    const triggerWarm = () => { void initClientCatalogIfCached(); };
     if (typeof win.requestIdleCallback === "function") {
-      const idleId = win.requestIdleCallback(triggerWarm, { timeout: 1500 });
-      return () => win.cancelIdleCallback?.(idleId);
+      const id = win.requestIdleCallback(triggerWarm, { timeout: 1500 });
+      return () => win.cancelIdleCallback?.(id);
     }
-    const timeoutId = window.setTimeout(triggerWarm, 1500);
-    return () => window.clearTimeout(timeoutId);
+    const id = window.setTimeout(triggerWarm, 1500);
+    return () => window.clearTimeout(id);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const canSync = () => !isLocalOnly && !useLoggerStore.getState().syncAuthLocked && isCloudSyncEnabled();
 
-    async function initData() {
-      if (
-        !isLocalOnly &&
-        !useLoggerStore.getState().syncAuthLocked &&
-        isCloudSyncEnabled()
-      ) {
-        await syncWithCentralDb(db).catch((err) => {
-          console.error("Central DB sync warning:", err);
-        });
-      }
-      if (!cancelled) {
-        setInitialSyncDone(true);
-      }
-    }
+    void (async () => {
+      if (canSync()) await syncWithCentralDb(db).catch((err) => console.error("Central DB sync warning:", err));
+      if (!cancelled) setInitialSyncDone(true);
+    })();
 
-    void initData();
+    if (isLocalOnly || syncAuthLocked || !isCloudSyncEnabled()) return () => { cancelled = true; };
 
-    if (isLocalOnly || syncAuthLocked || !isCloudSyncEnabled()) {
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const handleVisibility = () => {
-      if (
-        document.visibilityState === "visible" &&
-        !useLoggerStore.getState().syncAuthLocked &&
-        isCloudSyncEnabled()
-      ) {
-        syncWithCentralDb(db).catch(() => {});
-      }
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && canSync()) syncWithCentralDb(db).catch(() => {});
     };
-
-    window.addEventListener("focus", handleVisibility);
-    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("focus", onVisibility);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
-      window.removeEventListener("focus", handleVisibility);
-      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("focus", onVisibility);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [isLocalOnly, syncAuthLocked]);
 
@@ -292,24 +199,15 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
     onQuickAction?.(action);
   };
 
+  const openQuickActions = () => { triggerHaptic(10); setIsDockOpen(true); };
+
   return (
     <div className="min-h-dvh bg-background text-foreground lg:flex lg:items-start">
-      {/* Translucent top safe-area scrim so scrolled content never clashes with iOS/Android status bar */}
       <div
         aria-hidden="true"
         className="fixed top-0 left-0 right-0 z-40 h-[env(safe-area-inset-top)] bg-background/85 backdrop-blur-md pointer-events-none"
       />
-
-      {/* Persistent Desktop Left Sidebar Rail (lg+) */}
-      <DesktopSidebar
-        onOpenQuickActions={() => {
-          triggerHaptic(10);
-          setIsDockOpen(true);
-        }}
-        onDirectAction={handleAction}
-      />
-
-      {/* Dynamic responsive workspace: mobile-first full bleed, expands gracefully on tablets & laptops */}
+      <DesktopSidebar onOpenQuickActions={openQuickActions} onDirectAction={handleAction} />
       <div
         data-testid="app-shell-container"
         className={`flex-1 min-w-0 w-full max-w-6xl mx-auto min-h-dvh flex flex-col relative pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] ${
@@ -319,99 +217,26 @@ export function AppShell({ children, onQuickAction }: AppShellProps) {
         }`}
       >
         {syncAuthLocked && !isLocalOnly && <SyncAuthModal />}
-
         <OnboardingWizardGate initialSyncDone={initialSyncDone} />
 
         <AnimatePresence initial={false}>
-          <PageTransitionStage
-            routeKey={pathname}
-            direction={routeDirection}
-            className="flex-1 flex flex-col w-full"
-          >
+          <PageTransitionStage routeKey={pathname} direction={routeDirection} className="flex-1 flex flex-col w-full">
             {children}
           </PageTransitionStage>
         </AnimatePresence>
 
-        {/* Floating Undo Toast */}
         <UndoToast />
-
-        {/* Desktop Command Palette (Cmd/Ctrl + K) */}
         <CommandPalette />
+        <BottomNav onOpenQuickActions={openQuickActions} onDirectAction={handleAction} />
+        <QuickActionDock open={isDockOpen} onAction={handleAction} onClose={() => setIsDockOpen(false)} />
+        <QuickAddDrawer open={activeSheet === "quick-add"} date={activeDate} mealSlot={activeMealSlot} onClose={closeSheet} />
+        <FoodSearchDrawer open={activeSheet === "search"} date={activeDate} mealSlot={activeMealSlot} onClose={closeSheet} />
 
-        {/* Persistent quick search strip + fixed bottom navigation */}
-        <BottomNav
-          onOpenQuickActions={() => {
-            triggerHaptic(10);
-            setIsDockOpen(true);
-          }}
-          onDirectAction={handleAction}
-        />
-
-        {/* Quick action overlay dock (AnimatePresence inside QuickActionDock) */}
-        <QuickActionDock
-          open={isDockOpen}
-          onAction={handleAction}
-          onClose={() => setIsDockOpen(false)}
-        />
-
-        {/* Quick Add Macros Drawer */}
-        <QuickAddDrawer
-          open={activeSheet === "quick-add"}
-          date={activeDate}
-          mealSlot={activeMealSlot}
-          onClose={closeSheet}
-        />
-
-        {/* Food Search Drawer */}
-        <FoodSearchDrawer
-          open={activeSheet === "search"}
-          date={activeDate}
-          mealSlot={activeMealSlot}
-          onClose={closeSheet}
-        />
-
-        {/* Lazy-loaded heavy drawers (chunks fetched & parsed only when opened) */}
-        {activeSheet === "barcode" && (
-          <BarcodeScannerDrawer
-            open
-            date={activeDate}
-            mealSlot={activeMealSlot}
-            onClose={closeSheet}
-          />
-        )}
-
-        {activeSheet === "ai-scan" && !isLocalOnly && (
-          <AiMealScannerSheet
-            open
-            date={activeDate}
-            mealSlot={activeMealSlot}
-            onClose={closeSheet}
-          />
-        )}
-
-        {activeSheet === "meal-ideas" && !isLocalOnly && (
-          <AiMealIdeasDrawer
-            open
-            date={activeDate}
-            onClose={closeSheet}
-          />
-        )}
-
-        {activeSheet === "weight" && (
-          <WeighInDrawer
-            open
-            initialEntry={editingWeight}
-            defaultDate={activeDate}
-            onClose={closeSheet}
-          />
-        )}
-
-        {editingEntry !== null && (
-          <EditLogEntryDrawer
-            entry={editingEntry}
-            onClose={() => setEditingEntry(null)}
-          />
-        )}
+        {activeSheet === "barcode" && <BarcodeScannerDrawer open date={activeDate} mealSlot={activeMealSlot} onClose={closeSheet} />}
+        {activeSheet === "ai-scan" && !isLocalOnly && <AiMealScannerSheet open date={activeDate} mealSlot={activeMealSlot} onClose={closeSheet} />}
+        {activeSheet === "meal-ideas" && !isLocalOnly && <AiMealIdeasDrawer open date={activeDate} onClose={closeSheet} />}
+        {activeSheet === "weight" && <WeighInDrawer open initialEntry={editingWeight} defaultDate={activeDate} onClose={closeSheet} />}
+        {editingEntry !== null && <EditLogEntryDrawer entry={editingEntry} onClose={() => setEditingEntry(null)} />}
       </div>
     </div>
   );

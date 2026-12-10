@@ -4,65 +4,26 @@ import { rankCandidatesWasm } from '@/lib/foods/fts-ranker-wasm';
 export const FTS_OPERATORS = new Set(['AND', 'OR', 'NOT', 'NEAR']);
 
 export const PREP_MODIFIERS = new Set([
-  'grilled',
-  'steamed',
-  'boiled',
-  'baked',
-  'roasted',
-  'fried',
-  'pan',
-  'seared',
-  'sauteed',
-  'poached',
-  'scrambled',
-  'mashed',
-  'cooked',
-  'raw',
-  'fresh',
-  'organic',
-  'boneless',
-  'skinless',
-  'fillet',
-  'sliced',
-  'chopped',
-  'diced',
-  'minced',
-  'shredded',
-  'grated',
-  'plain',
-  'extra',
-  'virgin',
-  'light',
-  'lean',
-  'trimmed',
-  'peeled',
-  'dry',
-  'uncooked',
+  'grilled', 'steamed', 'boiled', 'baked', 'roasted', 'fried', 'pan', 'seared', 'sauteed',
+  'poached', 'scrambled', 'mashed', 'cooked', 'raw', 'fresh', 'organic', 'boneless', 'skinless',
+  'fillet', 'sliced', 'chopped', 'diced', 'minced', 'shredded', 'grated', 'plain', 'extra',
+  'virgin', 'light', 'lean', 'trimmed', 'peeled', 'dry', 'uncooked',
 ]);
 
-export interface CandidateRow {
-  row: CatalogFoodRow;
-  bm25: number;
-}
+const SUBPART_PENALTY_TOKENS = new Set([
+  'yolk', 'white', 'whites', 'dried', 'powder', 'powdered', 'dehydrated', 'shell', 'substitute',
+  'frozen', 'pasteurized', 'peel', 'skin', 'leaves', 'leaf', 'bran', 'germ', 'flour', 'starch',
+  'juice', 'syrup', 'baby', 'infant', 'formula',
+]);
 
-/**
- * Extracts normalized, deduplicated, FTS5-safe alphanumeric tokens from a raw user query.
- * Strips diacritics, strips possessive "'s" / "’s", and drops FTS5 boolean operators.
- */
+export interface CandidateRow { row: CatalogFoodRow; bm25: number; }
+
 export function tokenizeQuery(raw: string): string[] {
   if (!raw || typeof raw !== 'string') return [];
-
-  // Normalize possessive "'s" / "’s" so "ben & jerry's" yields ["ben", "jerry"]
-  const cleaned = raw
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/(?<=[\p{L}\p{N}])['’]s\b/giu, ' ');
-
-  const rawTokens = cleaned.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const cleaned = raw.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/(?<=[\p{L}\p{N}])['’]s\b/giu, ' ');
   const tokens: string[] = [];
   const seen = new Set<string>();
-
-  for (const token of rawTokens) {
+  for (const token of cleaned.match(/[\p{L}\p{N}]+/gu) ?? []) {
     if (FTS_OPERATORS.has(token.toUpperCase())) continue;
     const lower = token.toLowerCase();
     if (!lower || seen.has(lower)) continue;
@@ -70,18 +31,12 @@ export function tokenizeQuery(raw: string): string[] {
     tokens.push(lower);
     if (tokens.length >= 12) break;
   }
-
   return tokens;
 }
 
-/**
- * Converts any raw user input into a safe SQLite FTS5 MATCH expression.
- * Returns empty string when no searchable tokens remain.
- */
 export function sanitizeFtsQuery(raw: string): string {
   const tokens = tokenizeQuery(raw);
-  if (tokens.length === 0) return '';
-  return tokens.map((token) => `"${token}"*`).join(' ');
+  return tokens.length === 0 ? '' : tokens.map((t) => `"${t}"*`).join(' ');
 }
 
 export function rowRecordToCatalogFoodRow(row: Record<string, unknown>): CatalogFoodRow {
@@ -99,8 +54,7 @@ export function rowRecordToCatalogFoodRow(row: Record<string, unknown>): Catalog
     basis: String(row.basis ?? 'per100g'),
     serving_size: Number(row.serving_size ?? 100),
     serving_unit: String(row.serving_unit ?? 'g'),
-    serving_weight_grams:
-      row.serving_weight_grams == null ? null : Number(row.serving_weight_grams),
+    serving_weight_grams: row.serving_weight_grams == null ? null : Number(row.serving_weight_grams),
     calories: Number(row.calories ?? 0),
     protein: Number(row.protein ?? 0),
     carbs: Number(row.carbs ?? 0),
@@ -112,211 +66,253 @@ export function rowRecordToCatalogFoodRow(row: Record<string, unknown>): Catalog
   };
 }
 
-export function damerauLevenshtein(a: string, b: string): number {
-  const la = a.length;
-  const lb = b.length;
-  if (la === 0) return lb;
-  if (lb === 0) return la;
+export const FTS_CANDIDATE_QUERY_SQL = `WITH top_ids AS (
+  SELECT rowid, bm25(foods_fts, 10.0, 5.0, 4.0, 1.0) AS fts_bm25
+  FROM foods_fts
+  WHERE foods_fts MATCH ?
+  ORDER BY fts_bm25 ASC
+  LIMIT ?
+)
+SELECT f.rowid, f.*, t.fts_bm25
+FROM top_ids t
+JOIN foods f ON f.rowid = t.rowid
+ORDER BY (t.fts_bm25 - (f.search_rank * 0.05) + (f.accuracy_tier * 1.2)) ASC
+LIMIT ?`;
 
-  const d: number[][] = Array.from({ length: la + 1 }, () => new Array<number>(lb + 1).fill(0));
-  for (let i = 0; i <= la; i++) d[i][0] = i;
-  for (let j = 0; j <= lb; j++) d[0][j] = j;
+export const ftsInnerCandidateLimit = (fetchLimit: number): number => Math.max(fetchLimit * 2, 200);
 
-  for (let i = 1; i <= la; i++) {
-    for (let j = 1; j <= lb; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let val = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        val = Math.min(val, d[i - 2][j - 2] + 1);
-      }
-      d[i][j] = val;
-    }
+export function buildFtsMatchPlan(tokens: readonly string[]): string[] {
+  const plan: string[] = [tokens.map((t) => `"${t}"*`).join(' ')];
+  if (tokens.length < 2 && !tokens.some((t) => t.length >= 4)) return plan;
+
+  const coreTokens = tokens.filter((t) => !PREP_MODIFIERS.has(t));
+  if (coreTokens.length > 0 && coreTokens.length < tokens.length) plan.push(coreTokens.map((t) => `"${t}"*`).join(' '));
+
+  const uniquePrefixes = Array.from(new Set(tokens.map((t) => (t.length >= 3 ? t.slice(0, 3) : t))));
+  plan.push(uniquePrefixes.map((t) => `"${t}"*`).join(' '));
+
+  if (tokens.length >= 2) {
+    plan.push(tokens.map((t) => `"${t}"*`).join(' OR '));
+    if (uniquePrefixes.length >= 2) plan.push(uniquePrefixes.map((t) => `"${t}"*`).join(' OR '));
   }
-  return d[la][lb];
+  return plan;
 }
 
+// Reusable 3-row rolling scratch buffers for zero-allocation Damerau-Levenshtein
+let dlRowCap = 64;
+let dlPrev2 = new Int32Array(dlRowCap);
+let dlPrev1 = new Int32Array(dlRowCap);
+let dlCurr = new Int32Array(dlRowCap);
+
+function damerauLevenshteinCore(a: string, b: string, bounded2: boolean): number {
+  const la = a.length, lb = b.length;
+  if (la === 0) return lb;
+  if (lb === 0) return la;
+  if (bounded2 && Math.abs(la - lb) > 2) return 3;
+
+  if (lb + 1 > dlRowCap) {
+    dlRowCap = Math.max(lb + 1, dlRowCap * 2);
+    dlPrev2 = new Int32Array(dlRowCap);
+    dlPrev1 = new Int32Array(dlRowCap);
+    dlCurr = new Int32Array(dlRowCap);
+  }
+  let prev2 = dlPrev2, prev1 = dlPrev1, curr = dlCurr;
+  for (let j = 0; j <= lb; j++) prev1[j] = j;
+  let prev1Min = 0;
+
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    let currMin = i;
+    const ai = a.charCodeAt(i - 1);
+    const aiPrev = i > 1 ? a.charCodeAt(i - 2) : -1;
+    for (let j = 1; j <= lb; j++) {
+      const bj = b.charCodeAt(j - 1);
+      let val = prev1[j] + 1;
+      const ins = curr[j - 1] + 1;
+      if (ins < val) val = ins;
+      const sub = prev1[j - 1] + (ai === bj ? 0 : 1);
+      if (sub < val) val = sub;
+      if (i > 1 && j > 1 && ai === b.charCodeAt(j - 2) && aiPrev === bj) {
+        const trans = prev2[j - 2] + 1;
+        if (trans < val) val = trans;
+      }
+      curr[j] = val;
+      if (val < currMin) currMin = val;
+    }
+    if (bounded2 && prev1Min > 2 && currMin > 2) return 3;
+    prev1Min = currMin;
+    const tmp = prev2;
+    prev2 = prev1;
+    prev1 = curr;
+    curr = tmp;
+  }
+  return prev1[lb];
+}
+
+export const damerauLevenshtein = (a: string, b: string): number => damerauLevenshteinCore(a, b, false);
+
 export function normalizeForScoring(text: string): string {
-  return text
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
+  const len = text.length;
+  if (len === 0) return '';
+  let pureAscii = true;
+  for (let i = 0; i < len; i++) { if (text.charCodeAt(i) >= 0x80) { pureAscii = false; break; } }
+  if (pureAscii) {
+    const lower = text.toLowerCase();
+    let out = '', i = 0;
+    while (i < len) {
+      let c = lower.charCodeAt(i);
+      if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+        const start = i++;
+        while (i < len) {
+          c = lower.charCodeAt(i);
+          if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) i++;
+          else break;
+        }
+        out = out.length > 0 ? `${out} ${lower.slice(start, i)}` : lower.slice(start, i);
+      } else i++;
+    }
+    return out;
+  }
+  return text.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 export function bestTokenMatchScore(queryToken: string, fieldTokens: string[]): number {
   let best = 0;
-  for (const ft of fieldTokens) {
+  const qLen = queryToken.length;
+  for (let i = 0; i < fieldTokens.length; i++) {
+    const ft = fieldTokens[i];
     if (ft === queryToken) return 1.0;
+    const fLen = ft.length;
     if (
-      (ft.length === queryToken.length + 1 && ft === `${queryToken}s`) ||
-      (queryToken.length === ft.length + 1 && queryToken === `${ft}s`)
+      (fLen === qLen + 1 && ft.charCodeAt(qLen) === 115 && ft.startsWith(queryToken)) ||
+      (qLen === fLen + 1 && queryToken.charCodeAt(fLen) === 115 && queryToken.startsWith(ft))
     ) {
-      best = Math.max(best, 0.96);
+      if (0.96 > best) best = 0.96;
       continue;
     }
     if (ft.startsWith(queryToken)) {
-      const ratio = queryToken.length / ft.length;
-      best = Math.max(best, 0.45 + 0.4 * ratio);
+      const s = 0.45 + 0.4 * (qLen / fLen);
+      if (s > best) best = s;
       continue;
     }
-    if (queryToken.length >= 4 && Math.abs(ft.length - queryToken.length) <= 2) {
-      const dist = damerauLevenshtein(queryToken, ft);
-      if (dist === 1) {
-        best = Math.max(best, 0.82);
-      } else if (dist === 2 && queryToken.length >= 5) {
-        best = Math.max(best, 0.58);
-      }
+    if (qLen >= 4 && Math.abs(fLen - qLen) <= 2) {
+      const dist = damerauLevenshteinCore(queryToken, ft, true);
+      if (dist === 1 && 0.82 > best) best = 0.82;
+      else if (dist === 2 && qLen >= 5 && 0.58 > best) best = 0.58;
     }
   }
   return best;
 }
 
-const SUBPART_PENALTY_TOKENS = new Set([
-  'yolk',
-  'white',
-  'whites',
-  'dried',
-  'powder',
-  'powdered',
-  'dehydrated',
-  'shell',
-  'substitute',
-  'frozen',
-  'pasteurized',
-  'peel',
-  'skin',
-  'leaves',
-  'leaf',
-  'bran',
-  'germ',
-  'flour',
-  'starch',
-  'juice',
-  'syrup',
-  'baby',
-  'infant',
-  'formula',
-]);
+function hasExactWholeWordInTokens(qt: string, tokens: string[]): boolean {
+  const qLen = qt.length;
+  const trimS = qLen > 3 && qt.charCodeAt(qLen - 1) === 115;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === qt) return true;
+    if (t.length === qLen + 1 && t.charCodeAt(qLen) === 115 && t.startsWith(qt)) return true;
+    if (trimS && t.length === qLen - 1 && qt.startsWith(t)) return true;
+  }
+  return false;
+}
 
-export function scoreCandidate(
+function scoreCandidatePrecomp(
   candidate: CandidateRow,
   queryTokens: string[],
+  queryTokenSet: Set<string>,
   queryNorm: string,
-  region?: string
+  regionUpper: string | undefined
 ): number {
   const { row, bm25 } = candidate;
   const nameNorm = normalizeForScoring(row.name);
   const nameTokens = nameNorm ? nameNorm.split(' ') : [];
-  const nameTokenSet = new Set(nameTokens);
-  const queryTokenSet = new Set(queryTokens);
-  const brandNorm = normalizeForScoring(row.brand);
+  const brandNorm = row.brand ? normalizeForScoring(row.brand) : '';
   const brandTokens = brandNorm ? brandNorm.split(' ') : [];
 
-  const aliasParts = row.aliases
-    ? row.aliases
-        .split('|')
-        .map((a) => normalizeForScoring(a))
-        .filter(Boolean)
-    : [];
-  const aliasTokens = aliasParts.flatMap((a) => a.split(' '));
-
-  let score = Math.min(Math.max(-bm25, 0), 40);
-
-  const hasExactWholeWordInSet = (qt: string, tokenSet: Set<string>): boolean =>
-    tokenSet.has(qt) ||
-    tokenSet.has(`${qt}s`) ||
-    (qt.endsWith('s') && qt.length > 3 && tokenSet.has(qt.slice(0, -1)));
-
-  const allQueryTokensExactInName =
-    queryTokens.length > 0 && queryTokens.every((qt) => hasExactWholeWordInSet(qt, nameTokenSet));
-
-  // Best unordered exact-token match against any individual alias (e.g. "japanese white rice" for "white japanese rice")
-  let bestAliasPrecision = 0;
-  if (queryTokens.length > 0 && aliasParts.length > 0) {
-    for (const aliasPart of aliasParts) {
-      const aTokens = aliasPart.split(' ');
-      const aSet = new Set(aTokens);
-      if (queryTokens.every((qt) => hasExactWholeWordInSet(qt, aSet))) {
-        const precision = Math.min(1, queryTokens.length / Math.max(aTokens.length, 1));
-        if (precision > bestAliasPrecision) {
-          bestAliasPrecision = precision;
-        }
+  const aliasParts: string[] = [];
+  const aliasTokens: string[] = [];
+  if (row.aliases) {
+    for (const part of row.aliases.split('|')) {
+      const norm = normalizeForScoring(part);
+      if (norm) {
+        aliasParts.push(norm);
+        for (const tok of norm.split(' ')) aliasTokens.push(tok);
       }
     }
   }
 
-  // Exact name / alias / prefix boosts
+  let score = Math.min(Math.max(-bm25, 0), 40);
+  const qtLen = queryTokens.length;
+
+  let allQueryTokensExactInName = qtLen > 0;
+  for (let i = 0; i < qtLen && allQueryTokensExactInName; i++) {
+    if (!hasExactWholeWordInTokens(queryTokens[i], nameTokens)) allQueryTokensExactInName = false;
+  }
+
+  let bestAliasPrecision = 0;
+  let exactAliasMatch = false;
+  for (let i = 0; i < aliasParts.length; i++) {
+    const aliasPart = aliasParts[i];
+    if (aliasPart === queryNorm) exactAliasMatch = true;
+    if (qtLen > 0) {
+      const aTokens = aliasPart.split(' ');
+      let allInAlias = true;
+      for (let j = 0; j < qtLen; j++) {
+        if (!hasExactWholeWordInTokens(queryTokens[j], aTokens)) { allInAlias = false; break; }
+      }
+      if (allInAlias) {
+        const precision = Math.min(1, qtLen / Math.max(aTokens.length, 1));
+        if (precision > bestAliasPrecision) bestAliasPrecision = precision;
+      }
+    }
+  }
+
   if (nameNorm === queryNorm) {
     score += 140;
-  } else if (aliasParts.includes(queryNorm)) {
+  } else if (exactAliasMatch) {
     score += 105;
   } else if (bestAliasPrecision > 0 && !allQueryTokensExactInName) {
     score += 25 + 65 * bestAliasPrecision;
   } else if (allQueryTokensExactInName) {
-    const namePrecision = Math.min(1, queryTokens.length / Math.max(nameTokens.length, 1));
+    const namePrecision = Math.min(1, qtLen / Math.max(nameTokens.length, 1));
     score += Math.max(25 + 50 * namePrecision, bestAliasPrecision > 0 ? 25 + 65 * bestAliasPrecision : 0);
     if (
       nameNorm.startsWith(`${queryNorm} `) ||
       row.name.toLowerCase().startsWith(`${queryNorm},`) ||
-      (nameTokens.length > 0 &&
-        queryTokens.length === 1 &&
-        (nameTokens[0] === queryTokens[0] || nameTokens[0] === `${queryTokens[0]}s`))
-    ) {
-      score += 20;
-    }
-    if (queryTokens.length === 1 && nameTokenSet.has('whole')) {
-      score += 35;
-    }
+      (nameTokens.length > 0 && qtLen === 1 && (nameTokens[0] === queryTokens[0] || nameTokens[0] === `${queryTokens[0]}s`))
+    ) score += 20;
+    if (qtLen === 1 && nameTokens.includes('whole')) score += 35;
   } else if (nameNorm.startsWith(queryNorm)) {
     score += 18;
   }
 
-  // Penalize subpart / derivative foods (e.g. Egg Yolk, Egg White, Dried) unless user asked for them
-  for (const nt of nameTokens) {
-    if (SUBPART_PENALTY_TOKENS.has(nt) && !queryTokenSet.has(nt)) {
-      score -= 32;
-    }
+  for (let i = 0; i < nameTokens.length; i++) {
+    if (SUBPART_PENALTY_TOKENS.has(nameTokens[i]) && !queryTokenSet.has(nameTokens[i])) score -= 32;
   }
 
-  // Token coverage + fuzzy match score
   let matchedCount = 0;
   let tokenScoreSum = 0;
-  for (const qt of queryTokens) {
-    const inName = bestTokenMatchScore(qt, nameTokens);
-    const inAlias = bestTokenMatchScore(qt, aliasTokens) * 0.9;
-    const inBrand = bestTokenMatchScore(qt, brandTokens) * 0.75;
-    const best = Math.max(inName, inAlias, inBrand);
+  for (let i = 0; i < qtLen; i++) {
+    const qt = queryTokens[i];
+    const best = Math.max(
+      bestTokenMatchScore(qt, nameTokens),
+      aliasTokens.length > 0 ? bestTokenMatchScore(qt, aliasTokens) * 0.9 : 0,
+      brandTokens.length > 0 ? bestTokenMatchScore(qt, brandTokens) * 0.75 : 0
+    );
     tokenScoreSum += best;
-    if (best >= 0.55) {
-      matchedCount++;
-    }
+    if (best >= 0.55) matchedCount++;
   }
 
-  const coverageRatio = queryTokens.length > 0 ? matchedCount / queryTokens.length : 0;
-  score += tokenScoreSum * 28;
-  score += coverageRatio * 30;
-  if (matchedCount === queryTokens.length && queryTokens.length > 0) {
-    score += 25;
-  }
-
-  // Accuracy tier bonus
-  if (row.accuracy_tier === 1) score += 24;
-  else if (row.accuracy_tier === 2) score += 14;
-  else if (row.accuracy_tier === 3) score += 6;
-
-  // Search rank contribution
+  score += tokenScoreSum * 28 + (qtLen > 0 ? (matchedCount / qtLen) * 30 : 0);
+  if (matchedCount === qtLen && qtLen > 0) score += 25;
+  score += row.accuracy_tier === 1 ? 24 : row.accuracy_tier === 2 ? 14 : row.accuracy_tier === 3 ? 6 : 0;
   score += Math.min(Math.max(row.search_rank, 0), 100) * 0.35;
+  if (regionUpper && row.region.toUpperCase() === regionUpper) score += 14;
+  return score - Math.min(row.name.length, 90) * 0.08;
+}
 
-  // Optional regional boost
-  if (region && row.region.toUpperCase() === region.trim().toUpperCase()) {
-    score += 14;
-  }
-
-  // Mild conciseness tie-breaker
-  score -= Math.min(row.name.length, 90) * 0.08;
-
-  return score;
+export function scoreCandidate(candidate: CandidateRow, queryTokens: string[], queryNorm: string, region?: string): number {
+  return scoreCandidatePrecomp(candidate, queryTokens, new Set(queryTokens), queryNorm, region ? region.trim().toUpperCase() : undefined);
 }
 
 export function rankCandidatesJs(
@@ -326,25 +322,31 @@ export function rankCandidatesJs(
 ): CatalogFoodRow[] {
   const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 20)));
   if (Number.isNaN(limit)) return [];
-  const queryNorm = queryTokens.join(' ');
+  const list = Array.isArray(candidates) ? candidates : Array.from(candidates);
+  const n = list.length;
+  if (n === 0) return [];
 
-  return Array.from(candidates)
-    .map((candidate) => ({
-      candidate,
-      score: scoreCandidate(candidate, queryTokens, queryNorm, options?.region),
-    }))
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (a.candidate.row.accuracy_tier !== b.candidate.row.accuracy_tier) {
-        return a.candidate.row.accuracy_tier - b.candidate.row.accuracy_tier;
-      }
-      if (b.candidate.row.search_rank !== a.candidate.row.search_rank) {
-        return b.candidate.row.search_rank - a.candidate.row.search_rank;
-      }
-      return a.candidate.row.name.length - b.candidate.row.name.length;
-    })
-    .slice(0, limit)
-    .map(({ candidate }) => candidate.row);
+  const queryNorm = queryTokens.join(' ');
+  const queryTokenSet = new Set(queryTokens);
+  const regionUpper = options?.region ? options.region.trim().toUpperCase() : undefined;
+  const scored = new Array<{ candidate: CandidateRow; score: number }>(n);
+  for (let i = 0; i < n; i++) {
+    scored[i] = { candidate: list[i], score: scoreCandidatePrecomp(list[i], queryTokens, queryTokenSet, queryNorm, regionUpper) };
+  }
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.candidate.row.accuracy_tier !== b.candidate.row.accuracy_tier) {
+      return a.candidate.row.accuracy_tier - b.candidate.row.accuracy_tier;
+    }
+    if (b.candidate.row.search_rank !== a.candidate.row.search_rank) {
+      return b.candidate.row.search_rank - a.candidate.row.search_rank;
+    }
+    return a.candidate.row.name.length - b.candidate.row.name.length;
+  });
+  const take = Math.min(n, limit);
+  const out = new Array<CatalogFoodRow>(take);
+  for (let i = 0; i < take; i++) out[i] = scored[i].candidate.row;
+  return out;
 }
 
 export function rankCandidates(
@@ -354,14 +356,7 @@ export function rankCandidates(
 ): CatalogFoodRow[] {
   const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 20)));
   if (Number.isNaN(limit)) return [];
-
   const list = Array.isArray(candidates) ? candidates : Array.from(candidates);
   if (list.length === 0) return [];
-
-  const wasmRanked = rankCandidatesWasm(list, queryTokens, limit, options?.region);
-  if (wasmRanked !== null) {
-    return wasmRanked;
-  }
-
-  return rankCandidatesJs(list, queryTokens, options);
+  return rankCandidatesWasm(list, queryTokens, limit, options?.region) ?? rankCandidatesJs(list, queryTokens, options);
 }

@@ -1,25 +1,13 @@
 import Dexie, {
-  type DBCore,
-  type DBCoreMutateRequest,
-  type DBCoreMutateResponse,
-  type DBCoreTable,
-  type Middleware,
+  type DBCore, type DBCoreMutateRequest, type DBCoreMutateResponse,
+  type DBCoreTable, type Middleware,
 } from 'dexie';
 import type { OpenCaloryDB } from './opencalory-db';
 import type {
-  CustomRecipe,
-  FoodItem,
-  FoodLogEntry,
-  PinnedFood,
-  SyncTombstone,
-  UserGoals,
-  WeightLogEntry,
+  CustomRecipe, FoodItem, FoodLogEntry, PinnedFood,
+  SyncTombstone, UserGoals, WeightLogEntry,
 } from '@/types/nutrition';
-import type {
-  CentralTableCounts,
-  CentralTableName,
-  ServerDbMode,
-} from './server-db';
+import type { CentralTableCounts, CentralTableName, ServerDbMode } from './server-db';
 import { useLoggerStore } from '@/stores/logger-store';
 import { isLocalOnlyMode } from '@/lib/config/local-only';
 import { isAnonymousLocalDiary } from '@/lib/auth/local-owner-marker';
@@ -31,15 +19,8 @@ export class SyncAuthError extends Error {
   }
 }
 
-const SYNC_TABLES = new Set<CentralTableName>([
-  'foodLogs',
-  'foodsCache',
-  'customRecipes',
-  'userGoals',
-  'weightLogs',
-  'pinnedFoods',
-]);
-
+const SYNC_TABLES = new Set<CentralTableName>(['foodLogs', 'foodsCache', 'customRecipes', 'userGoals', 'weightLogs', 'pinnedFoods']);
+const ALL_DEXIE_TABLES = ['foodLogs', 'foodsCache', 'customRecipes', 'userGoals', 'weightLogs', 'pinnedFoods', 'tombstones'] as const;
 export const MIGRATED_KEY = 'opencalory_central_migrated_v1';
 export const DIRTY_SYNC_KEY = 'opencalory_dirty_sync';
 export const PENDING_REPLACE_SYNC_KEY = 'opencalory_pending_replace_sync';
@@ -53,90 +34,34 @@ let mutationQueue: Promise<void> = Promise.resolve();
 let inFlightSync: Promise<CentralSyncResult> | null = null;
 
 export interface CentralSyncResult {
-  ok: boolean;
-  configured: boolean;
-  mode: ServerDbMode;
-  label: string;
-  counts: CentralTableCounts;
-  syncedAt: number;
+  ok: boolean; configured: boolean; mode: ServerDbMode; label: string;
+  counts: CentralTableCounts; syncedAt: number;
 }
-
 interface SyncApiResponse {
-  ok: boolean;
-  configured?: boolean;
-  mode?: ServerDbMode;
-  label?: string;
-  tables?: {
-    foodLogs?: FoodLogEntry[];
-    foodsCache?: FoodItem[];
-    customRecipes?: CustomRecipe[];
-    userGoals?: UserGoals[];
-    weightLogs?: WeightLogEntry[];
-    pinnedFoods?: PinnedFood[];
-    tombstones?: SyncTombstone[];
-  };
-  counts?: CentralTableCounts;
-  error?: string;
+  ok: boolean; configured?: boolean; mode?: ServerDbMode; label?: string;
+  tables?: Partial<{
+    foodLogs: FoodLogEntry[]; foodsCache: FoodItem[]; customRecipes: CustomRecipe[];
+    userGoals: UserGoals[]; weightLogs: WeightLogEntry[]; pinnedFoods: PinnedFood[];
+    tombstones: SyncTombstone[];
+  }>;
+  counts?: CentralTableCounts; error?: string;
 }
 
-function safeGetLocalStorage(key: string): string | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function safeSetLocalStorage(key: string, value: string): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Ignore storage errors (private mode / quota)
-  }
-}
-
-function safeRemoveLocalStorage(key: string): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.removeItem(key);
-  } catch {
-    // Ignore storage errors
-  }
-}
+const lsGet = (k: string): string | null => { try { return typeof window !== 'undefined' ? window.localStorage?.getItem(k) ?? null : null; } catch { return null; } };
+const lsSet = (k: string, v: string) => { try { if (typeof window !== 'undefined') window.localStorage?.setItem(k, v); } catch { /* ignore */ } };
+const lsDel = (k: string) => { try { if (typeof window !== 'undefined') window.localStorage?.removeItem(k); } catch { /* ignore */ } };
 
 function enqueueTombstoneWork(work: () => Promise<void>): Promise<void> {
-  const run = async () => {
-    try {
-      await Dexie.ignoreTransaction(work);
-    } catch {
-      // Ignore errors if DB was closed/deleted during test teardown
-    }
-  };
-  const next = tombstoneQueue.then(run, run);
-  tombstoneQueue = next;
-  return next;
+  const run = async () => { try { await Dexie.ignoreTransaction(work); } catch { /* ignore teardown */ } };
+  tombstoneQueue = tombstoneQueue.then(run, run);
+  return tombstoneQueue;
 }
 
-export function setCloudSyncEnabledForTests(enabled: boolean): void {
-  forceEnableInTests = enabled;
-}
-
-export function isCloudSyncEnabled(): boolean {
-  // A diary without an account owner stays on this device in every mode.
-  if (isLocalOnlyMode() || isAnonymousLocalDiary()) {
-    return false;
-  }
-  return (
-    forceEnableInTests ||
-    (typeof window !== 'undefined' && process.env.NODE_ENV !== 'test')
-  );
-}
-
-export function isHydratingCentralDb(): boolean {
-  return isHydratingFromServer;
-}
+export const setCloudSyncEnabledForTests = (enabled: boolean) => { forceEnableInTests = enabled; };
+// A diary without an account owner stays on this device in every mode.
+export const isCloudSyncEnabled = (): boolean =>
+  !isLocalOnlyMode() && !isAnonymousLocalDiary() && (forceEnableInTests || (typeof window !== 'undefined' && process.env.NODE_ENV !== 'test'));
+export const isHydratingCentralDb = (): boolean => isHydratingFromServer;
 
 /**
  * Runs `change` against IndexedDB without mirroring it to the server. Used to
@@ -155,57 +80,30 @@ export async function withoutCentralSync<T>(change: () => Promise<T>): Promise<T
 }
 
 export function pushMutationToCentralDb(payload: {
-  table: CentralTableName;
-  op: 'put' | 'delete' | 'clear';
-  values?: unknown[];
-  keys?: string[];
-  deletedAt?: number;
+  table: CentralTableName; op: 'put' | 'delete' | 'clear';
+  values?: unknown[]; keys?: string[]; deletedAt?: number;
 }): Promise<void> {
   const run = async () => {
-    if (isLocalOnlyMode() || isAnonymousLocalDiary()) {
-      return;
-    }
+    if (isLocalOnlyMode() || isAnonymousLocalDiary()) return;
     try {
       const res = await fetch('/api/db/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'mutate',
-          ...payload,
-        }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'mutate', ...payload }),
       });
-      if (res.status === 401) {
-        safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-        useLoggerStore.getState().setSyncAuthLocked(true);
-        return;
-      }
-      if (!res.ok) {
-        safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-        return;
-      }
-      if (useLoggerStore.getState().syncAuthLocked) {
-        useLoggerStore.getState().setSyncAuthLocked(false);
-      }
-    } catch {
-      safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-    }
+      if (res.status === 401) { lsSet(DIRTY_SYNC_KEY, '1'); useLoggerStore.getState().setSyncAuthLocked(true); return; }
+      if (!res.ok) { lsSet(DIRTY_SYNC_KEY, '1'); return; }
+      if (useLoggerStore.getState().syncAuthLocked) useLoggerStore.getState().setSyncAuthLocked(false);
+    } catch { lsSet(DIRTY_SYNC_KEY, '1'); }
   };
-
-  const next = mutationQueue.then(run, run);
-  mutationQueue = next;
-  return next;
+  mutationQueue = mutationQueue.then(run, run);
+  return mutationQueue;
 }
 
 export async function flushPendingMutationsForTests(): Promise<void> {
-  await tombstoneQueue;
-  await mutationQueue;
-  await tombstoneQueue;
-  await mutationQueue;
+  await tombstoneQueue; await mutationQueue; await tombstoneQueue; await mutationQueue;
 }
 
-export function createCentralSyncMiddleware(
-  getDb: () => OpenCaloryDB
-): Middleware<DBCore> {
+export function createCentralSyncMiddleware(getDb: () => OpenCaloryDB): Middleware<DBCore> {
   return {
     stack: 'dbcore',
     name: 'CentralSyncMiddleware',
@@ -213,121 +111,55 @@ export function createCentralSyncMiddleware(
       return {
         table(tableName: string): DBCoreTable {
           const downlevelTable = downlevelCore.table(tableName);
-
-          if (!SYNC_TABLES.has(tableName as CentralTableName)) {
-            return downlevelTable;
-          }
-
-          const typedTableName = tableName as CentralTableName;
+          if (!SYNC_TABLES.has(tableName as CentralTableName)) return downlevelTable;
+          const typedTable = tableName as CentralTableName;
 
           return {
             ...downlevelTable,
             async mutate(req: DBCoreMutateRequest): Promise<DBCoreMutateResponse> {
               const res = await downlevelTable.mutate(req);
-
-              if (!isCloudSyncEnabled() || isHydratingFromServer || localOnlyChangeDepth > 0) {
-                return res;
-              }
+              if (!isCloudSyncEnabled() || isHydratingFromServer || localOnlyChangeDepth > 0) return res;
 
               if (req.type === 'add' || req.type === 'put') {
-                const values = Array.isArray(req.values)
-                  ? req.values.filter((_, idx) => !res.failures?.[idx])
-                  : [];
-
+                const values = Array.isArray(req.values) ? req.values.filter((_, idx) => !res.failures?.[idx]) : [];
                 if (values.length > 0 && Array.isArray(req.values)) {
-                  const tombstoneIds: string[] = [];
+                  const tombIds: string[] = [];
                   for (let idx = 0; idx < req.values.length; idx++) {
                     if (res.failures?.[idx]) continue;
                     const rawVal = req.values[idx] as { id?: unknown } | undefined;
                     const recordId =
                       rawVal && typeof rawVal.id === 'string' && rawVal.id.length > 0
                         ? rawVal.id
-                        : res.results?.[idx] !== undefined
-                          ? String(res.results[idx])
-                          : null;
-                    if (recordId) {
-                      tombstoneIds.push(`${typedTableName}:${recordId}`);
-                    }
+                        : res.results?.[idx] !== undefined ? String(res.results[idx]) : null;
+                    if (recordId) tombIds.push(`${typedTable}:${recordId}`);
                   }
-
-                  if (tombstoneIds.length > 0) {
-                    void enqueueTombstoneWork(async () => {
-                      await getDb().tombstones.bulkDelete(tombstoneIds);
-                    });
-                  }
-
-                  void pushMutationToCentralDb({
-                    table: typedTableName,
-                    op: 'put',
-                    values,
-                  });
-                } else if (
-                  req.type === 'put' &&
-                  req.updates?.keys &&
-                  req.updates.keys.length > 0
-                ) {
+                  if (tombIds.length > 0) void enqueueTombstoneWork(async () => { await getDb().tombstones.bulkDelete(tombIds); });
+                  void pushMutationToCentralDb({ table: typedTable, op: 'put', values });
+                } else if (req.type === 'put' && req.updates?.keys?.length) {
                   const updateKeys = [...req.updates.keys];
-                  const tombstoneIds = updateKeys.map(
-                    (k) => `${typedTableName}:${String(k)}`
-                  );
-                  void enqueueTombstoneWork(async () => {
-                    await getDb().tombstones.bulkDelete(tombstoneIds);
-                  });
-
+                  void enqueueTombstoneWork(async () => { await getDb().tombstones.bulkDelete(updateKeys.map((k) => `${typedTable}:${String(k)}`)); });
                   void Promise.resolve().then(async () => {
                     try {
-                      const updatedRows = await Dexie.ignoreTransaction(() =>
-                        getDb().table(typedTableName).bulkGet(updateKeys)
-                      );
-                      const validRows = updatedRows.filter(Boolean);
-                      if (validRows.length > 0) {
-                        await pushMutationToCentralDb({
-                          table: typedTableName,
-                          op: 'put',
-                          values: validRows,
-                        });
-                      }
-                    } catch {
-                      safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-                    }
+                      const rows = (await Dexie.ignoreTransaction(() => getDb().table(typedTable).bulkGet(updateKeys))).filter(Boolean);
+                      if (rows.length > 0) await pushMutationToCentralDb({ table: typedTable, op: 'put', values: rows });
+                    } catch { lsSet(DIRTY_SYNC_KEY, '1'); }
                   });
                 }
               } else if (req.type === 'delete') {
-                const keys = (req.keys ?? [])
-                  .filter((_, idx) => !res.failures?.[idx])
-                  .map((k) => String(k))
-                  .filter((k) => k.length > 0);
+                const keys = (req.keys ?? []).filter((_, idx) => !res.failures?.[idx]).map(String).filter(Boolean);
                 if (keys.length > 0) {
                   const deletedAt = Date.now();
-                  const tombstones: SyncTombstone[] = keys.map((recordId) => ({
-                    id: `${typedTableName}:${recordId}`,
-                    tableName: typedTableName,
-                    recordId,
-                    deletedAt,
-                  }));
                   void enqueueTombstoneWork(async () => {
-                    await getDb().tombstones.bulkPut(tombstones);
+                    await getDb().tombstones.bulkPut(keys.map((recordId) => ({ id: `${typedTable}:${recordId}`, tableName: typedTable, recordId, deletedAt })));
                   });
-                  void pushMutationToCentralDb({
-                    table: typedTableName,
-                    op: 'delete',
-                    keys,
-                    deletedAt,
-                  });
+                  void pushMutationToCentralDb({ table: typedTable, op: 'delete', keys, deletedAt });
                 }
               } else if (req.type === 'deleteRange') {
                 void enqueueTombstoneWork(async () => {
-                  await getDb()
-                    .tombstones.where('tableName')
-                    .equals(typedTableName)
-                    .delete();
+                  await getDb().tombstones.where('tableName').equals(typedTable).delete();
                 });
-                void pushMutationToCentralDb({
-                  table: typedTableName,
-                  op: 'clear',
-                });
+                void pushMutationToCentralDb({ table: typedTable, op: 'clear' });
               }
-
               return res;
             },
           };
@@ -337,262 +169,89 @@ export function createCentralSyncMiddleware(
   };
 }
 
-async function runSyncWithCentralDb(
-  dbInstance: OpenCaloryDB,
-  options?: { forcePushMode?: 'merge' | 'replace' }
-): Promise<CentralSyncResult> {
-  if (options?.forcePushMode === 'replace') {
-    safeSetLocalStorage(PENDING_REPLACE_SYNC_KEY, '1');
-  }
-
+async function runSyncWithCentralDb(dbInstance: OpenCaloryDB, options?: { forcePushMode?: 'merge' | 'replace' }): Promise<CentralSyncResult> {
+  if (options?.forcePushMode === 'replace') lsSet(PENDING_REPLACE_SYNC_KEY, '1');
   await tombstoneQueue;
   await mutationQueue;
 
-  const hasPendingReplace =
-    safeGetLocalStorage(PENDING_REPLACE_SYNC_KEY) === '1';
-  const effectivePushMode: 'merge' | 'replace' =
-    options?.forcePushMode === 'replace' || hasPendingReplace
-      ? 'replace'
-      : 'merge';
-
-  const needsPush =
-    Boolean(options?.forcePushMode) ||
-    hasPendingReplace ||
-    safeGetLocalStorage(MIGRATED_KEY) !== '1' ||
-    safeGetLocalStorage(DIRTY_SYNC_KEY) === '1';
+  const hasPendingReplace = lsGet(PENDING_REPLACE_SYNC_KEY) === '1';
+  const effectivePushMode: 'merge' | 'replace' = options?.forcePushMode === 'replace' || hasPendingReplace ? 'replace' : 'merge';
+  const needsPush = Boolean(options?.forcePushMode) || hasPendingReplace || lsGet(MIGRATED_KEY) !== '1' || lsGet(DIRTY_SYNC_KEY) === '1';
 
   let data: SyncApiResponse;
-
   if (needsPush) {
-    const [
-      foodLogs,
-      foodsCache,
-      customRecipes,
-      userGoals,
-      weightLogs,
-      pinnedFoods,
-      tombstones,
-    ] = await Promise.all([
-      dbInstance.foodLogs.toArray(),
-      dbInstance.foodsCache.toArray(),
-      dbInstance.customRecipes.toArray(),
-      dbInstance.userGoals.toArray(),
-      dbInstance.weightLogs.toArray(),
-      dbInstance.pinnedFoods.toArray(),
-      dbInstance.tombstones.toArray(),
-    ]);
-
+    const entries = await Promise.all(ALL_DEXIE_TABLES.map((t) => dbInstance[t].toArray()));
+    const tables = Object.fromEntries(ALL_DEXIE_TABLES.map((t, i) => [t, entries[i]]));
     const res = await fetch('/api/db/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'sync',
-        mode: effectivePushMode,
-        tables: {
-          foodLogs,
-          foodsCache,
-          customRecipes,
-          userGoals,
-          weightLogs,
-          pinnedFoods,
-          tombstones,
-        },
-      }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'sync', mode: effectivePushMode, tables }),
     });
-
-    if (res.status === 401) {
-      safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-      useLoggerStore.getState().setSyncAuthLocked(true);
-      throw new SyncAuthError('Sync authentication required');
-    }
-
-    if (!res.ok) {
-      safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-      throw new Error(`Central DB sync failed (${res.status})`);
-    }
-
+    if (res.status === 401) { lsSet(DIRTY_SYNC_KEY, '1'); useLoggerStore.getState().setSyncAuthLocked(true); throw new SyncAuthError(); }
+    if (!res.ok) { lsSet(DIRTY_SYNC_KEY, '1'); throw new Error(`Central DB sync failed (${res.status})`); }
     data = (await res.json()) as SyncApiResponse;
-    if (!data.ok) {
-      safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-      throw new Error(data.error || 'Central DB sync returned an error');
-    }
-
+    if (!data.ok) { lsSet(DIRTY_SYNC_KEY, '1'); throw new Error(data.error || 'Central DB sync returned an error'); }
     if (data.configured) {
-      safeSetLocalStorage(MIGRATED_KEY, '1');
-      safeRemoveLocalStorage(DIRTY_SYNC_KEY);
-      if (effectivePushMode === 'replace') {
-        safeRemoveLocalStorage(PENDING_REPLACE_SYNC_KEY);
-      }
+      lsSet(MIGRATED_KEY, '1');
+      lsDel(DIRTY_SYNC_KEY);
+      if (effectivePushMode === 'replace') lsDel(PENDING_REPLACE_SYNC_KEY);
     }
   } else {
-    const res = await fetch('/api/db/sync', {
-      method: 'GET',
-      headers: { 'Cache-Control': 'no-cache' },
-    });
-
-    if (res.status === 401) {
-      useLoggerStore.getState().setSyncAuthLocked(true);
-      throw new SyncAuthError('Sync authentication required');
-    }
-
-    if (!res.ok) {
-      throw new Error(`Central DB fetch failed (${res.status})`);
-    }
-
+    const res = await fetch('/api/db/sync', { method: 'GET', headers: { 'Cache-Control': 'no-cache' } });
+    if (res.status === 401) { useLoggerStore.getState().setSyncAuthLocked(true); throw new SyncAuthError(); }
+    if (!res.ok) throw new Error(`Central DB fetch failed (${res.status})`);
     data = (await res.json()) as SyncApiResponse;
-    if (!data.ok) {
-      throw new Error(data.error || 'Central DB fetch returned an error');
-    }
+    if (!data.ok) throw new Error(data.error || 'Central DB fetch returned an error');
   }
 
-  if (useLoggerStore.getState().syncAuthLocked) {
-    useLoggerStore.getState().setSyncAuthLocked(false);
-  }
+  if (useLoggerStore.getState().syncAuthLocked) useLoggerStore.getState().setSyncAuthLocked(false);
 
   if (!data.configured) {
-    safeSetLocalStorage(DIRTY_SYNC_KEY, '1');
-    const [
-      foodLogsCount,
-      foodsCacheCount,
-      customRecipesCount,
-      userGoalsCount,
-      weightLogsCount,
-      pinnedFoodsCount,
-      tombstonesCount,
-    ] = await Promise.all([
-      dbInstance.foodLogs.count(),
-      dbInstance.foodsCache.count(),
-      dbInstance.customRecipes.count(),
-      dbInstance.userGoals.count(),
-      dbInstance.weightLogs.count(),
-      dbInstance.pinnedFoods.count(),
-      dbInstance.tombstones.count(),
-    ]);
-
+    lsSet(DIRTY_SYNC_KEY, '1');
+    const c = await Promise.all(ALL_DEXIE_TABLES.map((t) => dbInstance[t].count()));
     return {
-      ok: true,
-      configured: false,
-      mode: data.mode ?? 'vercel-ephemeral',
-      label: data.label ?? 'Ephemeral (/tmp)',
-      counts: {
-        foodLogs: foodLogsCount,
-        foodsCache: foodsCacheCount,
-        customRecipes: customRecipesCount,
-        userGoals: userGoalsCount,
-        weightLogs: weightLogsCount,
-        pinnedFoods: pinnedFoodsCount,
-        tombstones: tombstonesCount,
-      },
+      ok: true, configured: false, mode: data.mode ?? 'vercel-ephemeral', label: data.label ?? 'Ephemeral (/tmp)',
+      counts: { foodLogs: c[0], foodsCache: c[1], customRecipes: c[2], userGoals: c[3], weightLogs: c[4], pinnedFoods: c[5], tombstones: c[6] },
       syncedAt: Date.now(),
     };
   }
 
   const incoming = data.tables ?? {};
-  const foodLogs = incoming.foodLogs ?? [];
-  const foodsCache = incoming.foodsCache ?? [];
-  const customRecipes = incoming.customRecipes ?? [];
-  const userGoals = incoming.userGoals ?? [];
-  const weightLogs = incoming.weightLogs ?? [];
-  const pinnedFoods = incoming.pinnedFoods ?? [];
-  const tombstones = incoming.tombstones ?? [];
-
+  const dexieTables = ALL_DEXIE_TABLES.map((t) => dbInstance[t]);
   isHydratingFromServer = true;
   try {
-    await dbInstance.transaction(
-      'rw',
-      [
-        dbInstance.foodLogs,
-        dbInstance.foodsCache,
-        dbInstance.customRecipes,
-        dbInstance.userGoals,
-        dbInstance.weightLogs,
-        dbInstance.pinnedFoods,
-        dbInstance.tombstones,
-      ],
-      async () => {
-        await Promise.all([
-          dbInstance.foodLogs.clear(),
-          dbInstance.foodsCache.clear(),
-          dbInstance.customRecipes.clear(),
-          dbInstance.userGoals.clear(),
-          dbInstance.weightLogs.clear(),
-          dbInstance.pinnedFoods.clear(),
-          dbInstance.tombstones.clear(),
-        ]);
-
-        if (foodLogs.length > 0) {
-          await dbInstance.foodLogs.bulkPut(foodLogs);
-        }
-        if (foodsCache.length > 0) {
-          await dbInstance.foodsCache.bulkPut(foodsCache);
-        }
-        if (customRecipes.length > 0) {
-          await dbInstance.customRecipes.bulkPut(customRecipes);
-        }
-        if (userGoals.length > 0) {
-          await dbInstance.userGoals.bulkPut(userGoals);
-        }
-        if (weightLogs.length > 0) {
-          await dbInstance.weightLogs.bulkPut(weightLogs);
-        }
-        if (pinnedFoods.length > 0) {
-          await dbInstance.pinnedFoods.bulkPut(pinnedFoods);
-        }
-        if (tombstones.length > 0) {
-          await dbInstance.tombstones.bulkPut(tombstones);
-        }
+    await dbInstance.transaction('rw', dexieTables, async () => {
+      await Promise.all(dexieTables.map((t) => t.clear()));
+      for (const t of ALL_DEXIE_TABLES) {
+        const rows = incoming[t];
+        if (rows && rows.length > 0) await (dbInstance[t] as unknown as { bulkPut(r: unknown[]): Promise<unknown> }).bulkPut(rows);
       }
-    );
+    });
   } finally {
     isHydratingFromServer = false;
   }
 
   return {
-    ok: true,
-    configured: Boolean(data.configured),
-    mode: data.mode ?? 'local-sqlite',
-    label: data.label ?? 'Central Database',
+    ok: true, configured: Boolean(data.configured), mode: data.mode ?? 'local-sqlite', label: data.label ?? 'Central Database',
     counts: data.counts ?? {
-      foodLogs: foodLogs.length,
-      foodsCache: foodsCache.length,
-      customRecipes: customRecipes.length,
-      userGoals: userGoals.length,
-      weightLogs: weightLogs.length,
-      pinnedFoods: pinnedFoods.length,
-      tombstones: tombstones.length,
+      foodLogs: incoming.foodLogs?.length ?? 0, foodsCache: incoming.foodsCache?.length ?? 0,
+      customRecipes: incoming.customRecipes?.length ?? 0, userGoals: incoming.userGoals?.length ?? 0,
+      weightLogs: incoming.weightLogs?.length ?? 0, pinnedFoods: incoming.pinnedFoods?.length ?? 0,
+      tombstones: incoming.tombstones?.length ?? 0,
     },
     syncedAt: Date.now(),
   };
 }
 
-export async function syncWithCentralDb(
-  dbInstance: OpenCaloryDB,
-  options?: { forcePushMode?: 'merge' | 'replace' }
-): Promise<CentralSyncResult> {
+export async function syncWithCentralDb(dbInstance: OpenCaloryDB, options?: { forcePushMode?: 'merge' | 'replace' }): Promise<CentralSyncResult> {
   if (isAnonymousLocalDiary()) {
     // Pushing (or pulling into) a diary that belongs to no account would
     // attach it to whoever is signed in.
     throw new Error('This local diary belongs to no account and is never synced.');
   }
-
-  if (options?.forcePushMode === 'replace') {
-    safeSetLocalStorage(PENDING_REPLACE_SYNC_KEY, '1');
-  }
-
-  if (inFlightSync && !options?.forcePushMode) {
-    return inFlightSync;
-  }
-
-  if (inFlightSync && options?.forcePushMode) {
-    await inFlightSync.catch(() => {});
-  }
-
-  const promise = runSyncWithCentralDb(dbInstance, options).finally(() => {
-    if (inFlightSync === promise) {
-      inFlightSync = null;
-    }
-  });
-
+  if (options?.forcePushMode === 'replace') lsSet(PENDING_REPLACE_SYNC_KEY, '1');
+  if (inFlightSync && !options?.forcePushMode) return inFlightSync;
+  if (inFlightSync && options?.forcePushMode) await inFlightSync.catch(() => {});
+  const promise = runSyncWithCentralDb(dbInstance, options).finally(() => { if (inFlightSync === promise) inFlightSync = null; });
   inFlightSync = promise;
   return promise;
 }

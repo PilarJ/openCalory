@@ -3,23 +3,8 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import {
-  Armchair,
-  Bike,
-  Check,
-  CheckCircle2,
-  Droplets,
-  Dumbbell,
-  Flame,
-  Footprints,
-  Globe,
-  Leaf,
-  Ruler,
-  Scale,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  TrendingDown,
-  Wheat,
+  Armchair, Bike, Check, CheckCircle2, Droplets, Dumbbell, Flame, Footprints,
+  Globe, Leaf, Ruler, Scale, ShieldCheck, SlidersHorizontal, Sparkles, TrendingDown, Wheat,
 } from 'lucide-react';
 import type { UnitSystem } from '@/lib/nutrition/unit-conversion';
 import {
@@ -32,34 +17,49 @@ import {
   type OnboardingGoalType,
 } from '@/lib/nutrition/onboarding';
 import { AnimatedNumber } from '@/components/motion/motion-primitives';
-import {
-  SPRING_EXPRESSIVE,
-  SPRING_SNAPPY,
-  triggerHaptic,
-} from '@/lib/motion';
+import { SPRING_EXPRESSIVE, SPRING_SNAPPY, triggerHaptic } from '@/lib/motion';
 
-const GOAL_ICON_MAP = {
-  lose: TrendingDown,
-  maintain: Scale,
-  gain: Dumbbell,
-} as const;
-
+const GOAL_ICON_MAP = { lose: TrendingDown, maintain: Scale, gain: Dumbbell } as const;
 const ACTIVITY_ICON_LIST = [Armchair, Footprints, Bike, Flame] as const;
 
 const UNIT_OPTIONS = [
+  { id: 'metric' as const, title: 'Metric', detail: 'kg · cm', note: 'Kilograms & centimeters' },
+  { id: 'imperial' as const, title: 'Imperial', detail: 'lb · ft·in', note: 'Pounds, feet & inches' },
+] as const;
+
+const CONNECT_MODES = [
   {
-    id: 'metric' as const,
-    title: 'Metric',
-    detail: 'kg · cm',
-    note: 'Kilograms & centimeters',
+    localOnly: false,
+    title: 'Standard Mode',
+    desc: 'Cloud sync & optional AI meal tools when configured on your server.',
+    Icon: Sparkles,
+    iconCls: 'text-[var(--macro-calories)]',
   },
   {
-    id: 'imperial' as const,
-    title: 'Imperial',
-    detail: 'lb · ft·in',
-    note: 'Pounds, feet & inches',
+    localOnly: true,
+    title: 'Local-Only Mode',
+    desc: 'Everything stays on this device. Hides cloud sync and AI features.',
+    Icon: ShieldCheck,
+    iconCls: 'text-[var(--macro-carbs)]',
   },
 ] as const;
+
+const INPUT_CLS =
+  'w-full h-10 px-3.5 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring';
+const cardCls = (selected: boolean, base = 'bg-surface-sub/60') =>
+  selected ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25' : `${base} border-border/60 hover:border-border-focus`;
+
+function CheckBadge({ selected }: { selected: boolean }) {
+  return (
+    <span
+      className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
+        selected ? 'bg-foreground text-background border-foreground' : 'border-border-hairline text-transparent'
+      }`}
+    >
+      <Check className="w-3 h-3" aria-hidden="true" />
+    </span>
+  );
+}
 
 export interface OnboardingStepWelcomeProps {
   titleId: string;
@@ -75,24 +75,13 @@ export interface OnboardingStepWelcomeProps {
 }
 
 export function OnboardingStepWelcome({
-  titleId,
-  noMotion,
-  unitSystem,
-  isLocalOnly,
-  isLockedByServer,
-  isCheckingLocalOnly = false,
-  allowOnlineFoodSearch,
-  onSelectUnitSystem,
-  onSetLocalOnly,
-  onSetAllowOnlineFoodSearch,
+  titleId, noMotion, unitSystem, isLocalOnly, isLockedByServer, isCheckingLocalOnly = false,
+  allowOnlineFoodSearch, onSelectUnitSystem, onSetLocalOnly, onSetAllowOnlineFoodSearch,
 }: OnboardingStepWelcomeProps) {
   return (
     <>
       <div className="space-y-1.5">
-        <h1
-          id={titleId}
-          className="text-xl sm:text-2xl font-bold tracking-tight text-foreground"
-        >
+        <h1 id={titleId} className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
           Let&apos;s personalize your daily plan
         </h1>
         <p className="text-sm text-muted-foreground leading-relaxed">
@@ -100,7 +89,6 @@ export function OnboardingStepWelcome({
         </p>
       </div>
 
-      {/* Units Selection */}
       <div className="space-y-2.5">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Ruler className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
@@ -117,139 +105,61 @@ export function OnboardingStepWelcome({
                 transition={SPRING_SNAPPY}
                 aria-pressed={selected}
                 onClick={() => onSelectUnitSystem(unit.id)}
-                className={`touch-target text-left rounded-2xl p-3.5 border transition-colors ${
-                  selected
-                    ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
-                    : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'
-                }`}
+                className={`touch-target text-left rounded-2xl p-3.5 border transition-colors ${cardCls(selected)}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-foreground">
-                    {unit.title}
-                  </span>
-                  <span
-                    className={`w-5 h-5 rounded-full flex items-center justify-center border ${
-                      selected
-                        ? 'bg-foreground text-background border-foreground'
-                        : 'border-border-hairline text-transparent'
-                    }`}
-                  >
-                    <Check className="w-3 h-3" aria-hidden="true" />
-                  </span>
+                  <span className="text-sm font-bold text-foreground">{unit.title}</span>
+                  <CheckBadge selected={selected} />
                 </div>
-                <div className="text-xs font-semibold text-[var(--macro-calories)] mt-1 tabular-nums">
-                  {unit.detail}
-                </div>
-                <div className="text-[11px] text-muted-foreground mt-0.5">
-                  {unit.note}
-                </div>
+                <div className="text-xs font-semibold text-[var(--macro-calories)] mt-1 tabular-nums">{unit.detail}</div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">{unit.note}</div>
               </motion.button>
             );
           })}
         </div>
       </div>
 
-      {/* Privacy & Sync Mode */}
       {isLockedByServer ? (
         <div className="rounded-2xl bg-surface-sub/60 border border-border/60 p-3.5 flex items-start gap-2.5">
-          <ShieldCheck
-            className="w-4 h-4 text-[var(--macro-carbs)] shrink-0 mt-0.5"
-            aria-hidden="true"
-          />
+          <ShieldCheck className="w-4 h-4 text-[var(--macro-carbs)] shrink-0 mt-0.5" aria-hidden="true" />
           <div className="text-xs text-muted-foreground leading-relaxed">
-            <span className="font-semibold text-foreground">
-              Local-Only Mode is active
-            </span>{' '}
-            on this server — your nutrition data stays privately on this device.
+            <span className="font-semibold text-foreground">Local-Only Mode is active</span> on this server — your nutrition data stays privately on this device.
           </div>
         </div>
       ) : (
         <div className="space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <ShieldCheck
-              className="w-3.5 h-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
+            <ShieldCheck className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
             <span>Choose how openCalory connects</span>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <motion.button
-              type="button"
-              whileTap={noMotion ? undefined : { scale: 0.98 }}
-              transition={SPRING_SNAPPY}
-              aria-pressed={!isLocalOnly}
-              disabled={isCheckingLocalOnly}
-              onClick={() => {
-                triggerHaptic(6);
-                onSetLocalOnly(false);
-              }}
-              className={`touch-target text-left rounded-2xl p-3.5 border transition-colors disabled:opacity-60 ${
-                !isLocalOnly
-                  ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
-                  : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-foreground">
-                  <Sparkles
-                    className="w-3.5 h-3.5 text-[var(--macro-calories)]"
-                    aria-hidden="true"
-                  />
-                  <span>Standard Mode</span>
-                </span>
-                <span
-                  className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
-                    !isLocalOnly
-                      ? 'bg-foreground text-background border-foreground'
-                      : 'border-border-hairline text-transparent'
-                  }`}
+            {CONNECT_MODES.map(({ localOnly, title, desc, Icon, iconCls }) => {
+              const selected = isLocalOnly === localOnly;
+              return (
+                <motion.button
+                  key={title}
+                  type="button"
+                  whileTap={noMotion ? undefined : { scale: 0.98 }}
+                  transition={SPRING_SNAPPY}
+                  aria-pressed={selected}
+                  disabled={isCheckingLocalOnly}
+                  onClick={() => {
+                    triggerHaptic(6);
+                    onSetLocalOnly(localOnly);
+                  }}
+                  className={`touch-target text-left rounded-2xl p-3.5 border transition-colors disabled:opacity-60 ${cardCls(selected)}`}
                 >
-                  <Check className="w-3 h-3" aria-hidden="true" />
-                </span>
-              </div>
-              <p className="text-[11px] text-muted-foreground mt-1 leading-snug">
-                Cloud sync &amp; optional AI meal tools when configured on your server.
-              </p>
-            </motion.button>
-
-            <motion.button
-              type="button"
-              whileTap={noMotion ? undefined : { scale: 0.98 }}
-              transition={SPRING_SNAPPY}
-              aria-pressed={isLocalOnly}
-              disabled={isCheckingLocalOnly}
-              onClick={() => {
-                triggerHaptic(6);
-                onSetLocalOnly(true);
-              }}
-              className={`touch-target text-left rounded-2xl p-3.5 border transition-colors disabled:opacity-60 ${
-                isLocalOnly
-                  ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
-                  : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-foreground">
-                  <ShieldCheck
-                    className="w-3.5 h-3.5 text-[var(--macro-carbs)]"
-                    aria-hidden="true"
-                  />
-                  <span>Local-Only Mode</span>
-                </span>
-                <span
-                  className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
-                    isLocalOnly
-                      ? 'bg-foreground text-background border-foreground'
-                      : 'border-border-hairline text-transparent'
-                  }`}
-                >
-                  <Check className="w-3 h-3" aria-hidden="true" />
-                </span>
-              </div>
-              <p className="text-[11px] text-muted-foreground mt-1 leading-snug">
-                Everything stays on this device. Hides cloud sync and AI features.
-              </p>
-            </motion.button>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-bold text-foreground">
+                      <Icon className={`w-3.5 h-3.5 ${iconCls}`} aria-hidden="true" />
+                      <span>{title}</span>
+                    </span>
+                    <CheckBadge selected={selected} />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{desc}</p>
+                </motion.button>
+              );
+            })}
           </div>
 
           {isLocalOnly ? (
@@ -283,9 +193,7 @@ export function OnboardingStepWelcome({
       )}
 
       <p className="text-xs text-muted-foreground">
-        {isLockedByServer
-          ? 'You can change your units anytime in Settings.'
-          : 'You can change these anytime in Settings.'}
+        {isLockedByServer ? 'You can change your units anytime in Settings.' : 'You can change these anytime in Settings.'}
       </p>
     </>
   );
@@ -302,21 +210,12 @@ export interface OnboardingStepGoalProps {
 }
 
 export function OnboardingStepGoal({
-  titleId,
-  noMotion,
-  goalType,
-  goalDeltaKcal,
-  activeGoalOption,
-  onSelectGoal,
-  onSelectPace,
+  titleId, noMotion, goalType, goalDeltaKcal, activeGoalOption, onSelectGoal, onSelectPace,
 }: OnboardingStepGoalProps) {
   return (
     <>
       <div className="space-y-1.5">
-        <h1
-          id={titleId}
-          className="text-xl sm:text-2xl font-bold tracking-tight text-foreground"
-        >
+        <h1 id={titleId} className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
           What are you aiming for?
         </h1>
         <p className="text-sm text-muted-foreground leading-relaxed">
@@ -336,55 +235,24 @@ export function OnboardingStepGoal({
               transition={SPRING_SNAPPY}
               aria-pressed={selected}
               onClick={() => onSelectGoal(goal.id)}
-              className={`touch-target w-full text-left rounded-2xl p-4 border flex items-center gap-3.5 transition-colors ${
-                selected
-                  ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
-                  : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'
-              }`}
+              className={`touch-target w-full text-left rounded-2xl p-4 border flex items-center gap-3.5 transition-colors ${cardCls(selected)}`}
             >
-              <div
-                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                  selected
-                    ? 'bg-foreground text-background'
-                    : 'liquid-pill-glass text-foreground'
-                }`}
-              >
+              <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${selected ? 'bg-foreground text-background' : 'liquid-pill-glass text-foreground'}`}>
                 <Icon className="w-4.5 h-4.5" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-bold text-foreground">
-                  {goal.title}
-                </div>
-                <div className="text-xs text-muted-foreground mt-0.5">
-                  {goal.subtitle}
-                </div>
+                <div className="text-sm font-bold text-foreground">{goal.title}</div>
+                <div className="text-xs text-muted-foreground mt-0.5">{goal.subtitle}</div>
               </div>
-              <span
-                className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
-                  selected
-                    ? 'bg-foreground text-background border-foreground'
-                    : 'border-border-hairline text-transparent'
-                }`}
-              >
-                <Check className="w-3 h-3" aria-hidden="true" />
-              </span>
+              <CheckBadge selected={selected} />
             </motion.button>
           );
         })}
       </div>
 
-      {/* Pace Selection */}
       <div className="space-y-2 pt-1">
-        <span className="block text-xs font-semibold text-foreground">
-          Choose a comfortable pace
-        </span>
-        <div
-          className={`grid gap-2.5 ${
-            activeGoalOption.paces.length > 1
-              ? 'grid-cols-1 sm:grid-cols-2'
-              : 'grid-cols-1'
-          }`}
-        >
+        <span className="block text-xs font-semibold text-foreground">Choose a comfortable pace</span>
+        <div className={`grid gap-2.5 ${activeGoalOption.paces.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
           {activeGoalOption.paces.map((pace) => {
             const selected = goalDeltaKcal === pace.deltaKcal;
             return (
@@ -395,23 +263,15 @@ export function OnboardingStepGoal({
                 transition={SPRING_SNAPPY}
                 aria-pressed={selected}
                 onClick={() => onSelectPace(pace.deltaKcal)}
-                className={`touch-target text-left rounded-2xl p-3.5 border transition-colors ${
-                  selected
-                    ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
-                    : 'bg-surface-sub/50 border-border/60 hover:border-border-focus'
-                }`}
+                className={`touch-target text-left rounded-2xl p-3.5 border transition-colors ${cardCls(selected, 'bg-surface-sub/50')}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-foreground">
-                    {pace.label}
-                  </span>
+                  <span className="text-xs font-bold text-foreground">{pace.label}</span>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-surface-sub text-[var(--macro-calories)] tabular-nums">
                     {pace.badge}
                   </span>
                 </div>
-                <p className="text-[11px] text-muted-foreground mt-1 leading-snug">
-                  {pace.description}
-                </p>
+                <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{pace.description}</p>
               </motion.button>
             );
           })}
@@ -441,46 +301,23 @@ export interface OnboardingStepSnapshotProps {
 }
 
 export function OnboardingStepSnapshot({
-  titleId,
-  noMotion,
-  draft,
-  ageInput,
-  weightInput,
-  heightCmInput,
-  heightFtInput,
-  heightInInput,
-  onSelectSex,
-  onAgeChange,
-  onAgeBlur,
-  onWeightChange,
-  onHeightCmChange,
-  onImperialHeightChange,
-  onImperialHeightBlur,
-  onSelectActivity,
+  titleId, noMotion, draft, ageInput, weightInput, heightCmInput, heightFtInput, heightInInput,
+  onSelectSex, onAgeChange, onAgeBlur, onWeightChange, onHeightCmChange,
+  onImperialHeightChange, onImperialHeightBlur, onSelectActivity,
 }: OnboardingStepSnapshotProps) {
   return (
     <>
       <div className="space-y-1.5">
-        <h1
-          id={titleId}
-          className="text-xl sm:text-2xl font-bold tracking-tight text-foreground"
-        >
+        <h1 id={titleId} className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
           A quick snapshot of you
         </h1>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          Used only to estimate your everyday energy needs.
-        </p>
+        <p className="text-sm text-muted-foreground leading-relaxed">Used only to estimate your everyday energy needs.</p>
       </div>
 
-      {/* Biological Sex (with transparent formula note) */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-1">
-          <span className="text-xs font-semibold text-foreground">
-            Biological sex
-          </span>
-          <span className="text-[11px] text-muted-foreground">
-            Only used for the Mifflin-St Jeor calorie formula
-          </span>
+          <span className="text-xs font-semibold text-foreground">Biological sex</span>
+          <span className="text-[11px] text-muted-foreground">Only used for the Mifflin-St Jeor calorie formula</span>
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           {(['female', 'male'] as const).map((sexValue) => {
@@ -492,9 +329,7 @@ export function OnboardingStepSnapshot({
                 aria-pressed={selected}
                 onClick={() => onSelectSex(sexValue)}
                 className={`touch-target tactile-press h-10 rounded-xl text-sm font-semibold border transition-colors ${
-                  selected
-                    ? 'bg-foreground text-background border-foreground'
-                    : 'bg-surface-sub/60 text-foreground border-border/60 hover:border-border-focus'
+                  selected ? 'bg-foreground text-background border-foreground' : 'bg-surface-sub/60 text-foreground border-border/60 hover:border-border-focus'
                 }`}
               >
                 {sexValue === 'female' ? 'Female' : 'Male'}
@@ -504,120 +339,40 @@ export function OnboardingStepSnapshot({
         </div>
       </div>
 
-      {/* Age, Height, Weight */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div>
-          <label
-            htmlFor="onboarding-age"
-            className="block text-xs font-medium text-muted-foreground mb-1.5"
-          >
-            Age (years)
-          </label>
-          <input
-            id="onboarding-age"
-            type="number"
-            inputMode="numeric"
-            min={12}
-            max={120}
-            value={ageInput}
-            onChange={(e) => onAgeChange(e.target.value)}
-            onBlur={onAgeBlur}
-            className="w-full h-10 px-3.5 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          />
+          <label htmlFor="onboarding-age" className="block text-xs font-medium text-muted-foreground mb-1.5">Age (years)</label>
+          <input id="onboarding-age" type="number" inputMode="numeric" min={12} max={120} value={ageInput} onChange={(e) => onAgeChange(e.target.value)} onBlur={onAgeBlur} className={INPUT_CLS} />
         </div>
 
         {draft.unitSystem === 'imperial' ? (
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label
-                htmlFor="onboarding-height-ft"
-                className="block text-xs font-medium text-muted-foreground mb-1.5"
-              >
-                Height (ft)
-              </label>
-              <input
-                id="onboarding-height-ft"
-                type="number"
-                inputMode="numeric"
-                min={3}
-                max={8}
-                value={heightFtInput}
-                onChange={(e) =>
-                  onImperialHeightChange(e.target.value, heightInInput)
-                }
-                onBlur={onImperialHeightBlur}
-                className="w-full h-10 px-3 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              />
+              <label htmlFor="onboarding-height-ft" className="block text-xs font-medium text-muted-foreground mb-1.5">Height (ft)</label>
+              <input id="onboarding-height-ft" type="number" inputMode="numeric" min={3} max={8} value={heightFtInput} onChange={(e) => onImperialHeightChange(e.target.value, heightInInput)} onBlur={onImperialHeightBlur} className={INPUT_CLS} />
             </div>
             <div>
-              <label
-                htmlFor="onboarding-height-in"
-                className="block text-xs font-medium text-muted-foreground mb-1.5"
-              >
-                Height (in)
-              </label>
-              <input
-                id="onboarding-height-in"
-                type="number"
-                inputMode="decimal"
-                min={0}
-                max={11}
-                value={heightInInput}
-                onChange={(e) =>
-                  onImperialHeightChange(heightFtInput, e.target.value)
-                }
-                onBlur={onImperialHeightBlur}
-                className="w-full h-10 px-3 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              />
+              <label htmlFor="onboarding-height-in" className="block text-xs font-medium text-muted-foreground mb-1.5">Height (in)</label>
+              <input id="onboarding-height-in" type="number" inputMode="decimal" min={0} max={11} value={heightInInput} onChange={(e) => onImperialHeightChange(heightFtInput, e.target.value)} onBlur={onImperialHeightBlur} className={INPUT_CLS} />
             </div>
           </div>
         ) : (
           <div>
-            <label
-              htmlFor="onboarding-height-cm"
-              className="block text-xs font-medium text-muted-foreground mb-1.5"
-            >
-              Height (cm)
-            </label>
-            <input
-              id="onboarding-height-cm"
-              type="number"
-              inputMode="decimal"
-              min={100}
-              max={250}
-              value={heightCmInput}
-              onChange={(e) => onHeightCmChange(e.target.value)}
-              className="w-full h-10 px-3.5 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            />
+            <label htmlFor="onboarding-height-cm" className="block text-xs font-medium text-muted-foreground mb-1.5">Height (cm)</label>
+            <input id="onboarding-height-cm" type="number" inputMode="decimal" min={100} max={250} value={heightCmInput} onChange={(e) => onHeightCmChange(e.target.value)} className={INPUT_CLS} />
           </div>
         )}
 
         <div>
-          <label
-            htmlFor="onboarding-weight"
-            className="block text-xs font-medium text-muted-foreground mb-1.5"
-          >
+          <label htmlFor="onboarding-weight" className="block text-xs font-medium text-muted-foreground mb-1.5">
             Weight ({draft.unitSystem === 'imperial' ? 'lb' : 'kg'})
           </label>
-          <input
-            id="onboarding-weight"
-            type="number"
-            inputMode="decimal"
-            step="0.1"
-            min={20}
-            max={660}
-            value={weightInput}
-            onChange={(e) => onWeightChange(e.target.value)}
-            className="w-full h-10 px-3.5 text-sm tabular-nums rounded-xl bg-surface-sub border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          />
+          <input id="onboarding-weight" type="number" inputMode="decimal" step="0.1" min={20} max={660} value={weightInput} onChange={(e) => onWeightChange(e.target.value)} className={INPUT_CLS} />
         </div>
       </div>
 
-      {/* 4 Everyday Movement Cards */}
       <div className="space-y-2">
-        <span className="block text-xs font-semibold text-foreground">
-          How active is a typical week for you?
-        </span>
+        <span className="block text-xs font-semibold text-foreground">How active is a typical week for you?</span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {ONBOARDING_ACTIVITY_PRESETS.map((preset, idx) => {
             const Icon = ACTIVITY_ICON_LIST[idx] ?? Footprints;
@@ -630,28 +385,14 @@ export function OnboardingStepSnapshot({
                 transition={SPRING_SNAPPY}
                 aria-pressed={selected}
                 onClick={() => onSelectActivity(preset.value)}
-                className={`touch-target text-left rounded-2xl p-3 border flex items-start gap-2.5 transition-colors ${
-                  selected
-                    ? 'bg-surface-card border-foreground/45 ring-1 ring-foreground/25'
-                    : 'bg-surface-sub/60 border-border/60 hover:border-border-focus'
-                }`}
+                className={`touch-target text-left rounded-2xl p-3 border flex items-start gap-2.5 transition-colors ${cardCls(selected)}`}
               >
-                <span
-                  className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                    selected
-                      ? 'bg-foreground text-background'
-                      : 'liquid-pill-glass text-foreground'
-                  }`}
-                >
+                <span className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${selected ? 'bg-foreground text-background' : 'liquid-pill-glass text-foreground'}`}>
                   <Icon className="w-4 h-4" aria-hidden="true" />
                 </span>
                 <span className="min-w-0">
-                  <span className="block text-xs font-bold text-foreground">
-                    {preset.title}
-                  </span>{' '}
-                  <span className="block text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                    {preset.subtitle}
-                  </span>
+                  <span className="block text-xs font-bold text-foreground">{preset.title}</span>{' '}
+                  <span className="block text-[11px] text-muted-foreground mt-0.5 leading-snug">{preset.subtitle}</span>
                 </span>
               </motion.button>
             );
@@ -674,24 +415,17 @@ export interface OnboardingStepFoodStyleProps {
 }
 
 export function OnboardingStepFoodStyle({
-  titleId,
-  noMotion,
-  isLocalOnly,
-  dietaryPreferences,
-  allergies,
-  dietaryNote,
-  onToggleChip,
-  onNoteChange,
+  titleId, noMotion, isLocalOnly, dietaryPreferences, allergies, dietaryNote, onToggleChip, onNoteChange,
 }: OnboardingStepFoodStyleProps) {
+  const chipSections = [
+    { title: 'Eating style (pick any that fit)', field: 'dietaryPreferences' as const, items: ONBOARDING_DIETARY_PRESETS, selectedList: dietaryPreferences },
+    { title: 'Allergies or ingredients to avoid', field: 'allergies' as const, items: ONBOARDING_ALLERGY_PRESETS, selectedList: allergies },
+  ];
+
   return (
     <>
       <div className="space-y-1.5">
-        <h1
-          id={titleId}
-          className="text-xl sm:text-2xl font-bold tracking-tight text-foreground"
-        >
-          How do you like to eat?
-        </h1>
+        <h1 id={titleId} className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">How do you like to eat?</h1>
         <p className="text-sm text-muted-foreground leading-relaxed">
           {isLocalOnly
             ? 'Optional — saved to your profile on this device so your food preferences stay organized.'
@@ -699,72 +433,35 @@ export function OnboardingStepFoodStyle({
         </p>
       </div>
 
-      {/* Food Style Chips */}
-      <div className="space-y-2">
-        <span className="block text-xs font-semibold text-foreground">
-          Eating style (pick any that fit)
-        </span>
-        <div className="flex flex-wrap gap-2">
-          {ONBOARDING_DIETARY_PRESETS.map((item) => {
-            const selected = dietaryPreferences.includes(item.id);
-            return (
-              <motion.button
-                key={item.id}
-                type="button"
-                whileTap={noMotion ? undefined : { scale: 0.95 }}
-                transition={SPRING_SNAPPY}
-                aria-pressed={selected}
-                onClick={() => onToggleChip('dietaryPreferences', item.id)}
-                className={`touch-target inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors ${
-                  selected
-                    ? 'bg-foreground text-background border-foreground'
-                    : 'bg-surface-sub/70 text-foreground border-border/60 hover:border-border-focus'
-                }`}
-              >
-                {selected ? <Check className="w-3 h-3" aria-hidden="true" /> : null}
-                <span>{item.label}</span>
-              </motion.button>
-            );
-          })}
+      {chipSections.map((section) => (
+        <div key={section.field} className="space-y-2">
+          <span className="block text-xs font-semibold text-foreground">{section.title}</span>
+          <div className="flex flex-wrap gap-2">
+            {section.items.map((item) => {
+              const selected = section.selectedList.includes(item.id);
+              return (
+                <motion.button
+                  key={item.id}
+                  type="button"
+                  whileTap={noMotion ? undefined : { scale: 0.95 }}
+                  transition={SPRING_SNAPPY}
+                  aria-pressed={selected}
+                  onClick={() => onToggleChip(section.field, item.id)}
+                  className={`touch-target inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors ${
+                    selected ? 'bg-foreground text-background border-foreground' : 'bg-surface-sub/70 text-foreground border-border/60 hover:border-border-focus'
+                  }`}
+                >
+                  {selected ? <Check className="w-3 h-3" aria-hidden="true" /> : null}
+                  <span>{item.label}</span>
+                </motion.button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      ))}
 
-      {/* Allergies Chips */}
-      <div className="space-y-2">
-        <span className="block text-xs font-semibold text-foreground">
-          Allergies or ingredients to avoid
-        </span>
-        <div className="flex flex-wrap gap-2">
-          {ONBOARDING_ALLERGY_PRESETS.map((item) => {
-            const selected = allergies.includes(item.id);
-            return (
-              <motion.button
-                key={item.id}
-                type="button"
-                whileTap={noMotion ? undefined : { scale: 0.95 }}
-                transition={SPRING_SNAPPY}
-                aria-pressed={selected}
-                onClick={() => onToggleChip('allergies', item.id)}
-                className={`touch-target inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors ${
-                  selected
-                    ? 'bg-foreground text-background border-foreground'
-                    : 'bg-surface-sub/70 text-foreground border-border/60 hover:border-border-focus'
-                }`}
-              >
-                {selected ? <Check className="w-3 h-3" aria-hidden="true" /> : null}
-                <span>{item.label}</span>
-              </motion.button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Optional Note */}
       <div className="space-y-1.5">
-        <label
-          htmlFor="onboarding-dietary-note"
-          className="block text-xs font-medium text-muted-foreground"
-        >
+        <label htmlFor="onboarding-dietary-note" className="block text-xs font-medium text-muted-foreground">
           Anything else to keep in mind? (optional)
         </label>
         <input
@@ -805,45 +502,15 @@ export interface OnboardingStepPlanRevealProps {
 }
 
 export function OnboardingStepPlanReveal({
-  titleId,
-  noMotion,
-  planSummarySentence,
-  previewTargets,
-  showQuickTweak,
-  tweakCaloriesInput,
-  tweakProteinInput,
-  onToggleQuickTweak,
-  onResetQuickTweak,
-  onTweakCaloriesChange,
-  onTweakCaloriesBlur,
-  onTweakProteinChange,
-  onTweakProteinBlur,
+  titleId, noMotion, planSummarySentence, previewTargets, showQuickTweak,
+  tweakCaloriesInput, tweakProteinInput, onToggleQuickTweak, onResetQuickTweak,
+  onTweakCaloriesChange, onTweakCaloriesBlur, onTweakProteinChange, onTweakProteinBlur,
 }: OnboardingStepPlanRevealProps) {
   const macroTiles = [
-    {
-      label: 'Protein',
-      value: previewTargets.proteinG,
-      color: 'var(--macro-protein)',
-      Icon: Dumbbell,
-    },
-    {
-      label: 'Carbs',
-      value: previewTargets.carbsG,
-      color: 'var(--macro-carbs)',
-      Icon: Wheat,
-    },
-    {
-      label: 'Fat',
-      value: previewTargets.fatG,
-      color: 'var(--macro-fat)',
-      Icon: Droplets,
-    },
-    {
-      label: 'Fiber',
-      value: previewTargets.fiberG,
-      color: 'var(--macro-fiber)',
-      Icon: Leaf,
-    },
+    { label: 'Protein', value: previewTargets.proteinG, color: 'var(--macro-protein)', Icon: Dumbbell },
+    { label: 'Carbs', value: previewTargets.carbsG, color: 'var(--macro-carbs)', Icon: Wheat },
+    { label: 'Fat', value: previewTargets.fatG, color: 'var(--macro-fat)', Icon: Droplets },
+    { label: 'Fiber', value: previewTargets.fiberG, color: 'var(--macro-fiber)', Icon: Leaf },
   ] as const;
 
   return (
@@ -857,18 +524,10 @@ export function OnboardingStepPlanReveal({
         >
           <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
         </motion.div>
-        <h1
-          id={titleId}
-          className="text-xl sm:text-2xl font-bold tracking-tight text-foreground"
-        >
-          Your daily plan is ready
-        </h1>
-        <p className="text-xs sm:text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">
-          {planSummarySentence}
-        </p>
+        <h1 id={titleId} className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">Your daily plan is ready</h1>
+        <p className="text-xs sm:text-sm text-muted-foreground max-w-md mx-auto leading-relaxed">{planSummarySentence}</p>
       </div>
 
-      {/* Hero Calorie Reveal */}
       <motion.div
         initial={noMotion ? false : { opacity: 0, scale: 0.94, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -882,30 +541,20 @@ export function OnboardingStepPlanReveal({
         </div>
         <div className="text-4xl sm:text-5xl font-bold tracking-tight text-foreground tabular-nums">
           <AnimatedNumber value={previewTargets.dailyCalories} />
-          <span className="text-base sm:text-lg font-semibold text-muted-foreground ml-1.5">
-            kcal
-          </span>
+          <span className="text-base sm:text-lg font-semibold text-muted-foreground ml-1.5">kcal</span>
         </div>
       </motion.div>
 
-      {/* 4 Staggered Macro Tiles */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         {macroTiles.map((macro, idx) => (
           <motion.div
             key={macro.label}
             initial={noMotion ? false : { opacity: 0, y: 14, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={
-              noMotion
-                ? { duration: 0.12 }
-                : { ...SPRING_EXPRESSIVE, delay: 0.05 + idx * 0.05 }
-            }
+            transition={noMotion ? { duration: 0.12 } : { ...SPRING_EXPRESSIVE, delay: 0.05 + idx * 0.05 }}
             className="rounded-2xl bg-surface-sub/80 border border-border/60 p-3 text-center"
           >
-            <div
-              className="inline-flex items-center justify-center gap-1 text-xs font-semibold"
-              style={{ color: macro.color }}
-            >
+            <div className="inline-flex items-center justify-center gap-1 text-xs font-semibold" style={{ color: macro.color }}>
               <macro.Icon className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{macro.label}</span>
             </div>
@@ -916,7 +565,6 @@ export function OnboardingStepPlanReveal({
         ))}
       </div>
 
-      {/* Optional Quick Tweak */}
       <div className="rounded-2xl bg-surface-sub/55 border border-border/50 p-3.5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <button
@@ -925,69 +573,40 @@ export function OnboardingStepPlanReveal({
             onClick={onToggleQuickTweak}
             className="touch-target inline-flex items-center gap-1.5 text-xs font-semibold text-foreground hover:opacity-90"
           >
-            <SlidersHorizontal
-              className="w-3.5 h-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
             <span>Quick tweak</span>
           </button>
           {previewTargets.isCustomTweaked ? (
-            <button
-              type="button"
-              onClick={onResetQuickTweak}
-              className="text-[11px] font-semibold text-[var(--macro-calories)] hover:underline"
-            >
+            <button type="button" onClick={onResetQuickTweak} className="text-[11px] font-semibold text-[var(--macro-calories)] hover:underline">
               Reset to calculated
             </button>
           ) : (
-            <span className="text-[11px] text-muted-foreground">
-              Adjust anytime in Settings
-            </span>
+            <span className="text-[11px] text-muted-foreground">Adjust anytime in Settings</span>
           )}
         </div>
 
         {showQuickTweak ? (
           <div className="grid grid-cols-2 gap-3 pt-1">
-            <div>
-              <label
-                htmlFor="onboarding-tweak-calories"
-                className="block text-[11px] font-medium text-muted-foreground mb-1"
-              >
-                Daily Calories (kcal)
-              </label>
-              <input
-                id="onboarding-tweak-calories"
-                type="number"
-                inputMode="numeric"
-                min={500}
-                max={10000}
-                step={50}
-                value={tweakCaloriesInput}
-                onChange={(e) => onTweakCaloriesChange(e.target.value)}
-                onBlur={onTweakCaloriesBlur}
-                className="w-full h-9 px-3 text-sm tabular-nums rounded-xl bg-card border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="onboarding-tweak-protein"
-                className="block text-[11px] font-medium text-muted-foreground mb-1"
-              >
-                Protein (g)
-              </label>
-              <input
-                id="onboarding-tweak-protein"
-                type="number"
-                inputMode="numeric"
-                min={20}
-                max={500}
-                step={5}
-                value={tweakProteinInput}
-                onChange={(e) => onTweakProteinChange(e.target.value)}
-                onBlur={onTweakProteinBlur}
-                className="w-full h-9 px-3 text-sm tabular-nums rounded-xl bg-card border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
+            {([
+              ['onboarding-tweak-calories', 'Daily Calories (kcal)', 500, 10000, 50, tweakCaloriesInput, onTweakCaloriesChange, onTweakCaloriesBlur],
+              ['onboarding-tweak-protein', 'Protein (g)', 20, 500, 5, tweakProteinInput, onTweakProteinChange, onTweakProteinBlur],
+            ] as const).map(([id, label, min, max, step, val, onChange, onBlur]) => (
+              <div key={id}>
+                <label htmlFor={id} className="block text-[11px] font-medium text-muted-foreground mb-1">{label}</label>
+                <input
+                  id={id}
+                  type="number"
+                  inputMode="numeric"
+                  min={min}
+                  max={max}
+                  step={step}
+                  value={val}
+                  onChange={(e) => onChange(e.target.value)}
+                  onBlur={onBlur}
+                  className="w-full h-9 px-3 text-sm tabular-nums rounded-xl bg-card border border-border/60 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                />
+              </div>
+            ))}
           </div>
         ) : null}
       </div>

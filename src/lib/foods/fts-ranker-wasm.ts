@@ -14,6 +14,9 @@ const textEncoder = new TextEncoder();
 let wasmExports: FtsRankerExports | null = null;
 let initPromise: Promise<boolean> | null = null;
 let wasmDisabled = false;
+let cachedMemBuf: ArrayBuffer | null = null;
+let cachedU8: Uint8Array | null = null;
+let cachedDv: DataView | null = null;
 
 function extractExports(instance: WebAssembly.Instance): FtsRankerExports | null {
   const exp = instance.exports as Partial<FtsRankerExports>;
@@ -40,6 +43,9 @@ export function resetFtsRankerWasmForTests(): void {
   wasmExports = null;
   initPromise = null;
   wasmDisabled = false;
+  cachedMemBuf = null;
+  cachedU8 = null;
+  cachedDv = null;
 }
 
 export async function initFtsRankerWasmFromBytes(bytes: BufferSource): Promise<boolean> {
@@ -174,8 +180,13 @@ export function rankCandidatesWasm(
 
   const inPtr = wasmExports.alloc_input(maxBytes);
   const memBuf = wasmExports.memory.buffer;
-  const u8 = new Uint8Array(memBuf);
-  const dv = new DataView(memBuf);
+  if (memBuf !== cachedMemBuf) {
+    cachedMemBuf = memBuf;
+    cachedU8 = new Uint8Array(memBuf);
+    cachedDv = new DataView(memBuf);
+  }
+  const u8 = cachedU8!;
+  const dv = cachedDv!;
 
   let pos = inPtr;
   dv.setUint32(pos, limit >>> 0, true);
