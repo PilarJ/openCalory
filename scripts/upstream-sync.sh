@@ -15,7 +15,7 @@
 # Conflicting   -> branch = upstream tip (no conflict markers are ever committed);
 #                  the PR body lists the conflicting files.
 # conflict=true whenever the branch lacks the upstream tip (new upstream commits collide
-# with it, e.g. with a manual resolution) or does not merge cleanly into the base branch.
+# with it, e.g. after a manual resolution or a rewritten upstream history) or does not merge cleanly into the base branch.
 set -euo pipefail
 
 : "${UPSTREAM_URL:?UPSTREAM_URL is required}"
@@ -123,7 +123,7 @@ fi
   if [ "$conflict" = true ]; then
     echo "## ⚠️ Merge conflicts"
     if [ "$missing_upstream" = true ]; then
-      echo "Upstream commits up to \`${upstream_sha}\` are not on the branch yet: they conflict with it (e.g. with a previous manual resolution)."
+      echo "Upstream commits up to \`${upstream_sha}\` are not on the branch yet: they conflict with it (the branch may carry manual edits, or upstream history may have been rewritten)."
       echo "Merge them: \`git fetch ${UPSTREAM_URL} ${UPSTREAM_BRANCH} && git checkout ${BRANCH} && git merge FETCH_HEAD\`, fix the files, push."
       echo
     fi
@@ -134,7 +134,7 @@ fi
     if [ "$total_files" -gt 100 ]; then echo "- ... and $((total_files - 100)) more"; fi
     echo
     if [ "$missing_upstream" = true ]; then
-      echo "The branch holds no conflict markers (a previous manual resolution; the newer upstream commits are not merged yet)."
+      echo "The branch holds no conflict markers (the newer upstream commits are not merged yet)."
     else
       echo "The branch holds no conflict markers (it holds the upstream tip)."
     fi
