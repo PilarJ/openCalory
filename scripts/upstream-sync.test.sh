@@ -146,4 +146,16 @@ out=$(frun)
 check "resolved+clean: conflict=false" "$(echo "$out" | grep '^conflict=')" "conflict=false"
 check "resolved+clean: nothing missing" "$(grep -c "not on the branch yet" "$F/body.md")" 0
 
+# 8e) rewritten upstream (force-pushed) vs. an unresolved sync branch: no manual resolution is
+# established, so the body must describe the missing commits without claiming one
+fx e; frun >/dev/null; tip=$(fbranch)
+(cd "$F/up" && echo up-rewritten > a.txt && git commit -q --amend -qam "up edits a (rewritten)")
+out=$(frun)
+check "rewritten: conflict=true" "$(echo "$out" | grep '^conflict=')" "conflict=true"
+check "rewritten: branch unchanged" "$(fbranch)" "$tip"
+check "rewritten: missing commits flagged" "$(grep -c "not on the branch yet" "$F/body.md")" 1
+check "rewritten: no manual resolution claimed" "$(grep -ci "manual resolution" "$F/body.md")" 0
+# the same wording must hold for a real manual resolution too (nothing in the script verifies it)
+check "resolution-collision: no manual resolution claimed" "$(cd "$F" && grep -ci "manual resolution" "$T/fx-a/body.md")" 0
+
 exit $fail
