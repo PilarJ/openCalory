@@ -295,14 +295,14 @@ export function AccountAuthCard({
               setError(null);
             })
           }
-          className="text-[11px] font-medium text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+          className="touch-target inline-flex items-center pointer-coarse:min-h-11 text-[11px] font-medium text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
         >
           {isRegister ? 'I already have an account' : 'Create an account'}
         </button>
         <button
           type="submit"
           disabled={isSubmitting || !email.trim() || !password}
-          className="touch-target tactile-press h-9 px-4 rounded-full text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50 shrink-0"
+          className="touch-target tactile-press h-9 pointer-coarse:min-h-11 px-4 rounded-full text-xs font-semibold bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50 shrink-0"
         >
           {isSubmitting ? 'Please wait...' : isRegister ? 'Create account' : 'Sign in'}
         </button>
