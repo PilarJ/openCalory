@@ -38,6 +38,7 @@ import {
   OnboardingStepSnapshot,
   OnboardingStepWelcome,
 } from './onboarding-steps';
+import { OnboardingLocalOnlyNotice } from './onboarding-local-only-notice';
 import { useFocusTrap } from '@/hooks/use-focus-trap';
 import {
   EASE_EXPRESSIVE,
@@ -673,19 +674,28 @@ export function OnboardingWizard({
               className="space-y-5"
             >
               {draft.step === 1 ? (
-                <OnboardingStepWelcome
-                  titleId={titleId}
-                  noMotion={noMotion}
-                  unitSystem={draft.unitSystem}
-                  isLocalOnly={isLocalOnly}
-                  isLockedByServer={isLockedByServer}
-                  isCheckingLocalOnly={isCheckingSyncSession}
-                  localOnlyNotice={localOnlyNotice}
-                  allowOnlineFoodSearch={allowOnlineFoodSearch}
-                  onSelectUnitSystem={handleSelectUnitSystem}
-                  onSetLocalOnly={(enabled) => void handleSetLocalOnly(enabled)}
-                  onSetAllowOnlineFoodSearch={setAllowOnlineFoodSearch}
-                />
+                <>
+                  <OnboardingStepWelcome
+                    titleId={titleId}
+                    noMotion={noMotion}
+                    unitSystem={draft.unitSystem}
+                    isLocalOnly={isLocalOnly}
+                    isLockedByServer={isLockedByServer}
+                    isCheckingLocalOnly={isCheckingSyncSession}
+                    allowOnlineFoodSearch={allowOnlineFoodSearch}
+                    onSelectUnitSystem={handleSelectUnitSystem}
+                    onSetLocalOnly={(enabled) => void handleSetLocalOnly(enabled)}
+                    onSetAllowOnlineFoodSearch={setAllowOnlineFoodSearch}
+                  />
+                  {localOnlyNotice ? (
+                    <OnboardingLocalOnlyNotice
+                      text={localOnlyNotice.text}
+                      canRetry={localOnlyNotice.canRetry}
+                      isChecking={isCheckingSyncSession}
+                      onRetry={() => void handleSetLocalOnly(false)}
+                    />
+                  ) : null}
+                </>
               ) : draft.step === 2 ? (
                 <OnboardingStepGoal
                   titleId={titleId}
