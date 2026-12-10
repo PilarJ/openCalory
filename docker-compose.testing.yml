@@ -1,6 +1,6 @@
 # Testing instance on srv (manage_repos, branch `testing`). Deployed only by update.sh/install.sh, which insist on
 # the compose project `opencalory-testing` (dispatcher: openCalory-testing) and container `openCalory-web-testing`.
-# Everything stateful is project-scoped (named volume, no host bind, no external volume), so nothing is shared with production (opencalory-deploy, container opencalory-web).
+# Everything stateful is project-scoped (named volume, no host bind, no external volume), so nothing is shared with the older opencalory-deploy instance (container opencalory-web); its data must not be deleted or overwritten.
 # No AI, food-API, Turso, Telegram or SMTP settings are passed on purpose: those features stay off.
 services:
   opencalory-testing:

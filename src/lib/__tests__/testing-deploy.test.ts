@@ -10,9 +10,12 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const code = (file: string) => read(file).replace(/^\s*#.*$/gm, "").replace(/\s+#.*$/gm, "");
 
 describe("testing instance deploy files", () => {
-  it(".deploys.yml: main holds the domain, testing has its own loopback port in the testing range", () => {
+  it(".deploys.yml: testing owns the domain and its own loopback port in the testing range", () => {
     const manifest = code(".deploys.yml");
-    expect(manifest).toMatch(/- name: main\n\s+branch: main\n\s+domain: opencalory\.pilarj\.cz\n/);
+    // manage_repos treats the first entry as the default instance and rejects the testing branch there.
+    const names = [...manifest.matchAll(/- name: (\S+)/g)].map((match) => match[1]);
+    expect(names).toEqual(["main", "testing"]);
+    expect(manifest).toMatch(/- name: main\n\s+branch: main\n\s+- name: testing/);
     expect(manifest).toMatch(/- name: testing\n\s+branch: testing\n\s+domain: opencalory\.pilarj\.cz\n\s+port: 21180\n/);
   });
 
@@ -75,7 +78,7 @@ describe("testing instance deploy files", () => {
     chmodSync(path.join(bin, "docker"), 0o755);
     for (const [project, container] of [["openCalory-testing", "openCalory-web-testing"], ["opencalory-testing", "opencalory-web-testing"]]) {
       const res = spawnSync("bash", [path.join(root, "update.sh")], {
-        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: project, INSTANCE_CONTAINER: container, INSTANCE_PORT: "21180" },
+        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INGRESS_CTL: path.join(bin, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: project, INSTANCE_CONTAINER: container, INSTANCE_PORT: "21180" },
         encoding: "utf8",
       });
       expect(res.status, res.stderr).toBe(0);
@@ -85,29 +88,72 @@ describe("testing instance deploy files", () => {
     }
   });
 
-  it("install.sh never registers the production origin for testing and proxies to the dispatcher container", () => {
-    const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
-    const log = path.join(bin, "proxy.log");
-    for (const cmd of ["docker", "add-nginx-host"]) {
-      writeFileSync(path.join(bin, cmd), `#!/bin/sh\n[ "${cmd}" = add-nginx-host ] && echo "$@" >> "${log}"\nexit 0\n`);
-      chmodSync(path.join(bin, cmd), 0o755);
-    }
-    const run = (domain: string) =>
-      spawnSync("bash", [path.join(root, "install.sh")], {
-        env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: domain },
+  // Regression (review of bb00aee): install.sh read the ingress and then wrote with add-nginx-host, so a writer that
+  // assigned the hostname in between was overwritten. install.sh must not write the hostname at all; the guarded
+  // switch owns the first registration. The stub add-nginx-host overwrites the shared ingress state like the real one.
+  it("install.sh never writes the hostname, so a target assigned by another ingress writer is not overwritten", () => {
+    const run = (initialIngress: string, ingressListExit = 0) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "oc-ingress-"));
+      const state = path.join(dir, "ingress.state");
+      const log = path.join(dir, "proxy.log");
+      writeFileSync(state, initialIngress);
+      // `list` returns the state and then simulates another writer assigning the hostname right after the read.
+      writeFileSync(path.join(dir, "ingress.sh"), `#!/bin/sh\ncat "${state}"\nprintf 'opencalory.pilarj.cz http://127.0.0.1:21050\\n' > "${state}"\nexit ${ingressListExit}\n`);
+      writeFileSync(path.join(dir, "add-nginx-host"), `#!/bin/sh\necho "$@" >> "${log}"\nprintf 'opencalory.pilarj.cz http://127.0.0.1:21180\\n' > "${state}"\n`);
+      writeFileSync(path.join(dir, "docker"), "#!/bin/sh\nexit 0\n");
+      for (const cmd of ["docker", "add-nginx-host", "ingress.sh"]) chmodSync(path.join(dir, cmd), 0o755);
+      const res = spawnSync("bash", [path.join(root, "install.sh")], {
+        env: { NODE_ENV: "test", PATH: `${dir}:/usr/bin:/bin`, INGRESS_CTL: path.join(dir, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
         encoding: "utf8",
       });
-    const prod = run("opencalory.pilarj.cz");
-    expect(prod.status, prod.stderr).toBe(0);
-    expect(prod.stderr).toContain("production origin");
-    expect(() => readFileSync(log, "utf8")).toThrow();
-    const dedicated = run("testing-opencalory.pilarj.cz");
-    expect(dedicated.status, dedicated.stderr).toBe(0);
-    expect(readFileSync(log, "utf8")).toContain("-h testing-opencalory.pilarj.cz -c openCalory-web-testing -p 3000");
+      let registered = "";
+      try { registered = readFileSync(log, "utf8"); } catch { /* never called */ }
+      return { res, registered, ingress: readFileSync(state, "utf8") };
+    };
+    const foreign = "opencalory.pilarj.cz http://127.0.0.1:21050\n";
+    // free hostname, own target, legacy target, unreadable ingress: never a write, so the ingress ends either
+    // unchanged or with the other writer's assignment (bb00aee overwrote it with 21180 for a free hostname).
+    for (const [initial, listExit] of [["", 0], ["opencalory.pilarj.cz http://127.0.0.1:21180\n", 0], [foreign, 0], ["", 1]] as const) {
+      const out = run(initial, listExit);
+      expect(out.res.status, out.res.stderr).toBe(0);
+      expect(out.registered).toBe("");
+      expect([initial, foreign]).toContain(out.ingress);
+    }
+    expect(code("install.sh")).not.toMatch(/add-nginx-host/);
   });
 
-  it("docs state the dedicated-hostname constraint for any handover of the production origin", () => {
-    expect(read(".deploys.yml")).toMatch(/NOT allowed[\s\S]*dedicated\s+hostname/);
-    expect(read("README.md")).toContain("needs a dedicated hostname first");
+  it("README cutover runbook covers browser-local data (IndexedDB, service worker) with export and verified restore", () => {
+    const readme = read("README.md");
+    expect(readme).toMatch(/IndexedDB[\s\S]*service-worker scope/);
+    expect(readme).toMatch(/export[\s\S]*restore[\s\S]*verify/i);
+  });
+
+  it("install.sh and update.sh never delete or overwrite the instance data (only build and up -d)", () => {
+    const bin = mkdtempSync(path.join(tmpdir(), "oc-bin-"));
+    const log = path.join(bin, "docker.log");
+    writeFileSync(path.join(bin, "docker"), `#!/bin/sh\necho "$@" >> "${log}"\nexit 0\n`);
+    writeFileSync(path.join(bin, "add-nginx-host"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(path.join(bin, "ingress.sh"), "#!/bin/sh\nexit 0\n");
+    chmodSync(path.join(bin, "ingress.sh"), 0o755);
+    chmodSync(path.join(bin, "docker"), 0o755);
+    chmodSync(path.join(bin, "add-nginx-host"), 0o755);
+    const result = spawnSync("bash", [path.join(root, "install.sh")], {
+      env: { NODE_ENV: "test", PATH: `${bin}:/usr/bin:/bin`, INGRESS_CTL: path.join(bin, "ingress.sh"), INSTANCE_NAME: "testing", COMPOSE_PROJECT_NAME: "openCalory-testing", INSTANCE_CONTAINER: "openCalory-web-testing", INSTANCE_PORT: "21180", INSTANCE_DOMAIN: "opencalory.pilarj.cz" },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const calls = readFileSync(log, "utf8").trim().split("\n");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatch(/ build$/);
+    expect(calls[1]).toMatch(/ up -d$/);
+    expect(calls.join("\n")).not.toMatch(/\b(down|rm|volume|prune|rmi)\b|--force-recreate|--renew-anon-volumes|\s-v\b/);
+  });
+
+  it("docs say opencalory.pilarj.cz is a testing domain and the existing instance data must not be deleted", () => {
+    for (const file of [".deploys.yml", "README.md"]) {
+      expect(read(file)).toMatch(/testing domain/);
+      expect(read(file)).toMatch(/must not be (deleted|wiped)[\s\S]*(overwritten)/);
+      expect(read(file)).toContain("server-tools/pull/315");
+    }
   });
 });
